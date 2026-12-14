@@ -191,6 +191,46 @@ func TestIntegrationRateLimitGlobalBackstop(t *testing.T) {
 	}
 }
 
+func TestIntegrationDeactivateAlias(t *testing.T) {
+	s, pool := newTestStore(t, nil)
+	ctx := context.Background()
+
+	owner := "jean@exemple.com"
+	alias, err := s.CreateAlias(ctx, owner, owner, "exemple.com")
+	if err != nil {
+		t.Fatalf("CreateAlias: %v", err)
+	}
+
+	// Not found.
+	if st, err := s.DeactivateAlias(ctx, "inconnu@exemple.com", owner); err != nil || st != core.DeactivateNotFound {
+		t.Errorf("not found: got (%v, %v), want (%v, nil)", st, err, core.DeactivateNotFound)
+	}
+
+	// Not owned.
+	if st, err := s.DeactivateAlias(ctx, alias, "pierre@exemple.com"); err != nil || st != core.DeactivateNotOwned {
+		t.Errorf("not owned: got (%v, %v), want (%v, nil)", st, err, core.DeactivateNotOwned)
+	}
+
+	// Success.
+	if st, err := s.DeactivateAlias(ctx, alias, owner); err != nil || st != core.DeactivateDone {
+		t.Fatalf("deactivate: got (%v, %v), want (%v, nil)", st, err, core.DeactivateDone)
+	}
+
+	// The row is now inactive (so Postfix's active=TRUE lookup would skip it).
+	var active bool
+	if err := pool.QueryRow(ctx, `SELECT active FROM aliases WHERE alias = $1`, alias).Scan(&active); err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if active {
+		t.Error("alias should be inactive after deactivate")
+	}
+
+	// Already inactive.
+	if st, err := s.DeactivateAlias(ctx, alias, owner); err != nil || st != core.DeactivateAlreadyInactive {
+		t.Errorf("already inactive: got (%v, %v), want (%v, nil)", st, err, core.DeactivateAlreadyInactive)
+	}
+}
+
 func TestIntegrationLogAudit(t *testing.T) {
 	s, pool := newTestStore(t, nil)
 	ctx := context.Background()

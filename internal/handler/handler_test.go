@@ -13,10 +13,13 @@ import (
 // --- fakes ---
 
 type fakeStore struct {
-	allowed    bool
-	allowedErr error
-	createFn   func(ctx context.Context, createdBy, destination, domain string) (string, error)
-	audits     []core.AuditEntry
+	allowed       bool
+	allowedErr    error
+	createFn      func(ctx context.Context, createdBy, destination, domain string) (string, error)
+	destroyStatus core.DeactivateStatus
+	destroyErr    error
+	destroyCalls  int
+	audits        []core.AuditEntry
 }
 
 func (f *fakeStore) IsAllowed(_ context.Context, _ string) (bool, error) {
@@ -25,6 +28,11 @@ func (f *fakeStore) IsAllowed(_ context.Context, _ string) (bool, error) {
 
 func (f *fakeStore) CreateAlias(ctx context.Context, createdBy, destination, domain string) (string, error) {
 	return f.createFn(ctx, createdBy, destination, domain)
+}
+
+func (f *fakeStore) DeactivateAlias(_ context.Context, _, _ string) (core.DeactivateStatus, error) {
+	f.destroyCalls++
+	return f.destroyStatus, f.destroyErr
 }
 
 func (f *fakeStore) LogAudit(_ context.Context, e core.AuditEntry) error {
@@ -56,20 +64,26 @@ func testConfig() *config.Config {
 	return c
 }
 
-func okCreate(string) func(context.Context, string, string, string) (string, error) {
+func okCreate(_ string) func(context.Context, string, string, string) (string, error) {
 	return func(_ context.Context, _, _, domain string) (string, error) {
 		return "a1b2c3d4@" + domain, nil
 	}
 }
 
-// --- tests ---
+// input builds an Input with the given subject in the raw message.
+func input(sasl, domain, subject string) Input {
+	raw := "From: " + sasl + "\r\nSubject: " + subject + "\r\n\r\ncorps\r\n"
+	return Input{SASLUser: sasl, Domain: domain, Raw: []byte(raw)}
+}
+
+// --- gate: no mail to unauthenticated / unauthorized / wrong domain ---
 
 func TestHandleUnauthenticated(t *testing.T) {
 	store := &fakeStore{}
 	mailer := &fakeMailer{}
 	h := New(testConfig(), store, mailer)
 
-	code := h.Handle(context.Background(), Input{SASLUser: "", Domain: "exemple.com"})
+	code := h.Handle(context.Background(), input("", "exemple.com", "new"))
 
 	if code != exitcode.NoPerm {
 		t.Errorf("code = %d, want %d", code, exitcode.NoPerm)
@@ -78,26 +92,31 @@ func TestHandleUnauthenticated(t *testing.T) {
 		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeRejectedUnauth)
 	}
 	if mailer.sent != 0 {
-		t.Errorf("mailer should not send on reject, sent = %d", mailer.sent)
+		t.Errorf("no mail to unauthenticated sender, sent = %d", mailer.sent)
 	}
 }
 
 func TestHandleUnmanagedDomain(t *testing.T) {
 	store := &fakeStore{allowed: true, createFn: okCreate("")}
-	h := New(testConfig(), store, &fakeMailer{})
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
 
-	code := h.Handle(context.Background(), Input{SASLUser: "jean@autre.com", Domain: "autre.com"})
+	code := h.Handle(context.Background(), input("jean@autre.com", "autre.com", "new"))
 
 	if code != exitcode.NoPerm {
 		t.Errorf("code = %d, want %d", code, exitcode.NoPerm)
+	}
+	if mailer.sent != 0 {
+		t.Errorf("no mail for unmanaged domain, sent = %d", mailer.sent)
 	}
 }
 
 func TestHandleNotAllowed(t *testing.T) {
 	store := &fakeStore{allowed: false}
-	h := New(testConfig(), store, &fakeMailer{})
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
 
-	code := h.Handle(context.Background(), Input{SASLUser: "jean@exemple.com", Domain: "exemple.com"})
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new"))
 
 	if code != exitcode.NoPerm {
 		t.Errorf("code = %d, want %d", code, exitcode.NoPerm)
@@ -105,9 +124,90 @@ func TestHandleNotAllowed(t *testing.T) {
 	if store.lastOutcome() != core.OutcomeRejectedUnauthorized {
 		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeRejectedUnauthorized)
 	}
+	if mailer.sent != 0 {
+		t.Errorf("no mail to unauthorized sender, sent = %d", mailer.sent)
+	}
 }
 
-func TestHandleRateLimited(t *testing.T) {
+func TestHandleStoreErrorIsTempFail(t *testing.T) {
+	store := &fakeStore{allowed: true, allowedErr: errors.New("db down")}
+	h := New(testConfig(), store, &fakeMailer{})
+
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new"))
+
+	if code != exitcode.TempFail {
+		t.Errorf("code = %d, want %d", code, exitcode.TempFail)
+	}
+}
+
+// --- help ---
+
+func TestHandleHelpOnEmptySubject(t *testing.T) {
+	store := &fakeStore{allowed: true}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", ""))
+
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d", code, exitcode.OK)
+	}
+	if store.lastOutcome() != core.OutcomeHelp {
+		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeHelp)
+	}
+	if mailer.sent != 1 {
+		t.Errorf("help mail should be sent once, sent = %d", mailer.sent)
+	}
+}
+
+func TestHandleHelpOnUnknownCommand(t *testing.T) {
+	store := &fakeStore{allowed: true}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "please make me an alias"))
+
+	if code != exitcode.OK || store.lastOutcome() != core.OutcomeHelp || mailer.sent != 1 {
+		t.Errorf("unknown command -> help; code=%d outcome=%q sent=%d", code, store.lastOutcome(), mailer.sent)
+	}
+}
+
+// --- new ---
+
+func TestHandleNew(t *testing.T) {
+	store := &fakeStore{allowed: true, createFn: okCreate("")}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	code := h.Handle(context.Background(), input("Jean@Exemple.com", "exemple.com", "new"))
+
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d", code, exitcode.OK)
+	}
+	if store.lastOutcome() != core.OutcomeCreated {
+		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeCreated)
+	}
+	if mailer.sent != 1 {
+		t.Errorf("confirmation mail sent = %d, want 1", mailer.sent)
+	}
+	if last := store.audits[len(store.audits)-1]; last.Alias == "" {
+		t.Error("created audit entry should record the alias")
+	}
+}
+
+func TestHandleNewCaseInsensitive(t *testing.T) {
+	store := &fakeStore{allowed: true, createFn: okCreate("")}
+	h := New(testConfig(), store, &fakeMailer{})
+
+	if code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "NEW")); code != exitcode.OK {
+		t.Errorf("'NEW' should be accepted, code = %d", code)
+	}
+	if store.lastOutcome() != core.OutcomeCreated {
+		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeCreated)
+	}
+}
+
+func TestHandleNewRateLimited(t *testing.T) {
 	store := &fakeStore{
 		allowed: true,
 		createFn: func(context.Context, string, string, string) (string, error) {
@@ -117,64 +217,110 @@ func TestHandleRateLimited(t *testing.T) {
 	mailer := &fakeMailer{}
 	h := New(testConfig(), store, mailer)
 
-	code := h.Handle(context.Background(), Input{SASLUser: "jean@exemple.com", Domain: "exemple.com"})
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new"))
 
 	if code != exitcode.NoPerm {
-		t.Errorf("code = %d, want %d (permanent reject, no retry storm)", code, exitcode.NoPerm)
+		t.Errorf("code = %d, want %d (silent permanent reject)", code, exitcode.NoPerm)
 	}
 	if store.lastOutcome() != core.OutcomeRateLimited {
 		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeRateLimited)
 	}
 	if mailer.sent != 0 {
-		t.Errorf("mailer should not send when rate limited, sent = %d", mailer.sent)
+		t.Errorf("rate-limited new must not send mail, sent = %d", mailer.sent)
 	}
 }
 
-func TestHandleStoreErrorIsTempFail(t *testing.T) {
-	store := &fakeStore{allowed: true, allowedErr: errors.New("db down")}
-	h := New(testConfig(), store, &fakeMailer{})
-
-	code := h.Handle(context.Background(), Input{SASLUser: "jean@exemple.com", Domain: "exemple.com"})
-
-	if code != exitcode.TempFail {
-		t.Errorf("code = %d, want %d", code, exitcode.TempFail)
-	}
-}
-
-func TestHandleSuccess(t *testing.T) {
-	store := &fakeStore{allowed: true, createFn: okCreate("")}
-	mailer := &fakeMailer{}
-	h := New(testConfig(), store, mailer)
-
-	code := h.Handle(context.Background(), Input{SASLUser: "Jean@Exemple.com", Domain: "exemple.com"})
-
-	if code != exitcode.OK {
-		t.Errorf("code = %d, want %d", code, exitcode.OK)
-	}
-	if store.lastOutcome() != core.OutcomeCreated {
-		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeCreated)
-	}
-	if mailer.sent != 1 {
-		t.Errorf("mailer sent = %d, want 1", mailer.sent)
-	}
-	last := store.audits[len(store.audits)-1]
-	if last.Alias == "" {
-		t.Error("created audit entry should record the alias")
-	}
-}
-
-func TestHandleSuccessEvenIfConfirmationFails(t *testing.T) {
+func TestHandleNewConfirmationFailureIsNotFatal(t *testing.T) {
 	store := &fakeStore{allowed: true, createFn: okCreate("")}
 	mailer := &fakeMailer{err: errors.New("sendmail boom")}
 	h := New(testConfig(), store, mailer)
 
-	code := h.Handle(context.Background(), Input{SASLUser: "jean@exemple.com", Domain: "exemple.com"})
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new"))
 
-	// The alias exists; a confirmation failure must not bounce the message.
 	if code != exitcode.OK {
 		t.Errorf("code = %d, want %d", code, exitcode.OK)
 	}
 	if store.lastOutcome() != core.OutcomeCreated {
 		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeCreated)
+	}
+}
+
+// --- destroy ---
+
+func TestHandleDestroySuccess(t *testing.T) {
+	store := &fakeStore{allowed: true, destroyStatus: core.DeactivateDone}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "destroy a1b2c3d4@exemple.com"))
+
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d", code, exitcode.OK)
+	}
+	if store.lastOutcome() != core.OutcomeDestroyed {
+		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeDestroyed)
+	}
+	if mailer.sent != 1 {
+		t.Errorf("destroy confirmation sent = %d, want 1", mailer.sent)
+	}
+}
+
+func TestHandleDestroyFailures(t *testing.T) {
+	cases := []struct {
+		name   string
+		status core.DeactivateStatus
+	}{
+		{"not found", core.DeactivateNotFound},
+		{"not owned", core.DeactivateNotOwned},
+		{"already inactive", core.DeactivateAlreadyInactive},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeStore{allowed: true, destroyStatus: tc.status}
+			mailer := &fakeMailer{}
+			h := New(testConfig(), store, mailer)
+
+			code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "destroy a1b2c3d4@exemple.com"))
+
+			if code != exitcode.OK {
+				t.Errorf("code = %d, want %d", code, exitcode.OK)
+			}
+			if store.lastOutcome() != core.OutcomeDestroyFailed {
+				t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeDestroyFailed)
+			}
+			if mailer.sent != 1 {
+				t.Errorf("explicit error mail sent = %d, want 1", mailer.sent)
+			}
+		})
+	}
+}
+
+func TestHandleDestroyInvalidTargetSkipsStore(t *testing.T) {
+	store := &fakeStore{allowed: true}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	// Target not an address in a managed domain.
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "destroy notanalias"))
+
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d", code, exitcode.OK)
+	}
+	if store.destroyCalls != 0 {
+		t.Errorf("store.DeactivateAlias must not be called for an invalid target, calls = %d", store.destroyCalls)
+	}
+	if store.lastOutcome() != core.OutcomeDestroyFailed || mailer.sent != 1 {
+		t.Errorf("invalid target -> error mail; outcome=%q sent=%d", store.lastOutcome(), mailer.sent)
+	}
+}
+
+func TestHandleDestroyStoreErrorIsTempFail(t *testing.T) {
+	store := &fakeStore{allowed: true, destroyErr: errors.New("db down")}
+	h := New(testConfig(), store, &fakeMailer{})
+
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "destroy a1b2c3d4@exemple.com"))
+
+	if code != exitcode.TempFail {
+		t.Errorf("code = %d, want %d", code, exitcode.TempFail)
 	}
 }

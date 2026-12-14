@@ -35,6 +35,46 @@ func Parse(r io.Reader) (*Incoming, error) {
 	return in, nil
 }
 
+// CmdKind is the command carried in the trigger message subject.
+type CmdKind int
+
+const (
+	CmdHelp    CmdKind = iota // unknown, absent or malformed -> send help
+	CmdNew                    // create a new alias
+	CmdDestroy                // deactivate one of the sender's aliases
+)
+
+// Command is the parsed subject command.
+type Command struct {
+	Kind CmdKind
+	Arg  string // for CmdDestroy: the alias address to deactivate
+}
+
+// ParseCommand reads the (trimmed) subject with strict matching:
+//
+//	"new"               -> CmdNew            (exactly one token)
+//	"destroy <alias>"   -> CmdDestroy        (exactly two tokens)
+//	anything else/empty -> CmdHelp
+//
+// The command keyword is case-insensitive; the structure is strict.
+func ParseCommand(subject string) Command {
+	fields := strings.Fields(subject)
+	if len(fields) == 0 {
+		return Command{Kind: CmdHelp}
+	}
+	switch strings.ToLower(fields[0]) {
+	case "new":
+		if len(fields) == 1 {
+			return Command{Kind: CmdNew}
+		}
+	case "destroy":
+		if len(fields) == 2 {
+			return Command{Kind: CmdDestroy, Arg: fields[1]}
+		}
+	}
+	return Command{Kind: CmdHelp}
+}
+
 // DomainOf returns the lower-cased domain part of an email address, or "".
 func DomainOf(addr string) string {
 	at := strings.LastIndex(addr, "@")
@@ -48,6 +88,48 @@ func DomainOf(addr string) string {
 // {alias} in subjectTmpl is replaced by the created alias.
 func BuildConfirmation(botFrom, to, subjectTmpl, alias, destination string) []byte {
 	subject := strings.ReplaceAll(subjectTmpl, "{alias}", alias)
+	body := "Bonjour,\r\n\r\n" +
+		"Un nouvel alias vient d'être créé à votre demande :\r\n\r\n" +
+		fmt.Sprintf("    %s  →  %s\r\n\r\n", alias, destination) +
+		"Tout message envoyé à cet alias vous sera transféré.\r\n\r\n" +
+		"— postautoalias\r\n"
+	return message(botFrom, to, subject, body)
+}
+
+// BuildDestroyConfirmation acknowledges a successful 'destroy'.
+func BuildDestroyConfirmation(botFrom, to, alias string) []byte {
+	body := "Bonjour,\r\n\r\n" +
+		fmt.Sprintf("L'alias suivant a été désactivé à votre demande :\r\n\r\n    %s\r\n\r\n", alias) +
+		"Les messages qui lui sont adressés ne seront plus transférés.\r\n\r\n" +
+		"— postautoalias\r\n"
+	return message(botFrom, to, "Alias désactivé : "+alias, body)
+}
+
+// BuildError reports an explicit, human-readable failure (e.g. a 'destroy' that
+// could not be applied). Only sent to authenticated, authorized senders.
+func BuildError(botFrom, to, reason string) []byte {
+	body := "Bonjour,\r\n\r\n" +
+		"Votre demande n'a pas pu être traitée :\r\n\r\n" +
+		fmt.Sprintf("    %s\r\n\r\n", reason) +
+		"Répondez avec un sujet vide pour recevoir l'aide des commandes.\r\n\r\n" +
+		"— postautoalias\r\n"
+	return message(botFrom, to, "Votre demande n'a pas pu être traitée", body)
+}
+
+// BuildHelp explains the available commands.
+func BuildHelp(botFrom, to string) []byte {
+	body := "Bonjour,\r\n\r\n" +
+		"Indiquez la commande dans le SUJET du message :\r\n\r\n" +
+		"    new                        crée un nouvel alias qui vous est redirigé\r\n" +
+		"    destroy <alias>            désactive un de vos alias\r\n" +
+		"                               ex. destroy a1b2c3d4@exemple.com\r\n\r\n" +
+		"Toute autre commande affiche ce message.\r\n\r\n" +
+		"— postautoalias\r\n"
+	return message(botFrom, to, "Commandes disponibles", body)
+}
+
+// message assembles a plain-text UTF-8 message with the given headers and body.
+func message(botFrom, to, subject, body string) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "From: %s\r\n", botFrom)
 	fmt.Fprintf(&b, "To: %s\r\n", to)
@@ -55,10 +137,6 @@ func BuildConfirmation(botFrom, to, subjectTmpl, alias, destination string) []by
 	fmt.Fprint(&b, "MIME-Version: 1.0\r\n")
 	fmt.Fprint(&b, "Content-Type: text/plain; charset=UTF-8\r\n")
 	fmt.Fprint(&b, "\r\n")
-	fmt.Fprint(&b, "Bonjour,\r\n\r\n")
-	fmt.Fprint(&b, "Un nouvel alias vient d'être créé à votre demande :\r\n\r\n")
-	fmt.Fprintf(&b, "    %s  →  %s\r\n\r\n", alias, destination)
-	fmt.Fprint(&b, "Tout message envoyé à cet alias vous sera transféré.\r\n\r\n")
-	fmt.Fprint(&b, "— postautoalias\r\n")
+	b.WriteString(body)
 	return b.Bytes()
 }

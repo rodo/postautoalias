@@ -341,7 +341,8 @@ sudo postfix check && sudo systemctl reload postfix
 ## 8. Test de bout en bout
 
 Depuis un client mail **authentifié** comme `jean@exemple.com` (autorisé à l'étape 6),
-envoyez un message vide à `alias@exemple.com`.
+envoyez à `alias@exemple.com` un message avec **`new` comme sujet** (la commande est lue
+dans le sujet — voir « Commandes » ci-dessous).
 
 Résultat attendu :
 
@@ -355,6 +356,17 @@ SELECT at, outcome, sasl_user, alias FROM audit_log ORDER BY id DESC LIMIT 5;
 
 3. l'alias fonctionne : un mail envoyé à `xxxxxxxx@exemple.com` est redirigé vers
    `jean@exemple.com`.
+
+### Commandes (dans le sujet)
+
+| Sujet | Effet |
+|---|---|
+| `new` | crée un alias aléatoire redirigé vers vous |
+| `destroy a1b2c3d4@exemple.com` | désactive un de **vos** alias |
+| *(autre / vide)* | renvoie un mail d'aide |
+
+Les mails (confirmation, aide, erreur) ne partent qu'aux expéditeurs **authentifiés et
+autorisés** ; sinon silence total.
 
 ---
 
@@ -386,7 +398,7 @@ atteinte), `78` (EX_CONFIG) → config illisible/invalide.
 Test manuel du binaire (simule l'appel de Postfix) :
 
 ```bash
-printf 'From: jean@exemple.com\r\nSubject: test\r\n\r\n' | \
+printf 'From: jean@exemple.com\r\nSubject: new\r\n\r\n' | \
   sudo -u postautoalias /opt/postautoalias/bin/postautoalias \
     "" "jean@exemple.com" "alias@exemple.com" "exemple.com" "jean@exemple.com"
 echo "exit=$?"

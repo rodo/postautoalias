@@ -49,6 +49,7 @@ alias maps PostgreSQL) pour router le courrier entrant vers les adresses réelle
 | Langage d'implémentation | **Go** : binaire statique, 0 dépendance runtime, sûreté mémoire, stdlib riche |
 | Accès SQL | **Requêtes paramétrées uniquement** (placeholders `$1, $2…`), jamais de concaténation |
 | Anti-abus / anti-DDoS | Limites de création **par expéditeur** et **globales** (heure/jour/an/total), appliquées en transaction atomique |
+| Commandes | Lues dans le **sujet** : `new`, `destroy <alias>`, sinon **aide** (voir §10) |
 
 ---
 
@@ -134,7 +135,7 @@ CREATE TABLE audit_log (
     at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     sasl_user    TEXT,
     from_header  TEXT,
-    outcome      TEXT        NOT NULL,     -- created | rejected_unauthorized | rejected_unauthenticated | rate_limited | error
+    outcome      TEXT        NOT NULL,     -- created | destroyed | destroy_failed | help | rejected_unauthorized | rejected_unauthenticated | rate_limited | error
     alias        TEXT,
     detail       TEXT
 );
@@ -223,7 +224,7 @@ n'est dépassée.
 
 ### Valeurs proposées — usage **très faible**
 
-Volontairement basses ; toutes configurables (§11).
+Volontairement basses ; toutes configurables (§12).
 
 | Fenêtre | Par expéditeur | Globale (backstop) |
 |---|---|---|
@@ -296,7 +297,47 @@ Envoyé à l'expéditeur (adresse authentifiée) après création réussie.
 
 ---
 
-## 10. Stack technique (Go)
+## 10. Commandes par sujet
+
+La commande est lue dans le **sujet** du mail déclencheur (parsing strict,
+mot-clé insensible à la casse) :
+
+| Sujet | Commande | Effet |
+|---|---|---|
+| `new` | création | crée un alias aléatoire redirigé vers l'identité SASL (§6, rate-limité §8) |
+| `destroy <alias>` | désactivation | passe `active = FALSE` sur un alias **dont l'expéditeur est propriétaire** (adresse complète, domaine géré) |
+| *(autre / vide / malformé)* | aide | renvoie un mail listant les commandes |
+
+Règles de parsing (`mailmsg.ParseCommand`) : sujet découpé en tokens ;
+`new` exige exactement 1 token, `destroy` exactement 2 (le 2ᵉ = adresse complète
+de l'alias). Tout le reste → aide.
+
+### Matrice des mails émis
+
+Un mail n'est émis **que** vers un expéditeur **authentifié ET autorisé**. Les
+non-authentifiés / non-autorisés restent **silencieux** (aucune fuite d'info).
+
+| Situation | Mail émis | Code de sortie |
+|---|---|---|
+| `new` sous quota | ✅ confirmation | `OK` |
+| `new`, quota dépassé | ❌ (silencieux, log `rate_limited`) | `NoPerm` |
+| `destroy` réussi (propriétaire, actif) | ✅ confirmation | `OK` |
+| `destroy` introuvable / pas le vôtre / déjà inactif / adresse invalide | ✅ **erreur explicite** | `OK` |
+| commande inconnue / absente / malformée | ✅ **aide** | `OK` |
+| non authentifié / non autorisé | ❌ silencieux | `NoPerm` |
+| erreur DB / envoi | ❌ (log) | `TempFail` |
+
+Propriété d'autorisation de `destroy` : **propriétaire uniquement**
+(`created_by == identité SASL`). La désactivation est immédiate côté Postfix car la
+map `virtual_alias_maps` filtre `active = TRUE`.
+
+> La désactivation ne supprime pas la ligne (conservée pour l'audit et pour que les
+> compteurs de rate limiting ne soient pas contournables par create/destroy). Le bot
+> exécute donc désormais un `UPDATE` sur `aliases` (le rôle propriétaire l'a déjà).
+
+---
+
+## 11. Stack technique (Go)
 
 **Langage** : Go — compilé en **binaire statique unique**, aucune dépendance runtime
 sur le serveur mail, sûreté mémoire, démarrage rapide (adapté au pipe qui lance un
@@ -349,12 +390,12 @@ if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.Code == "23505" {
 ### Build & exécution
 - `CGO_ENABLED=0 go build` → binaire statique.
 - Exécuté par Postfix sous un **user système dédié non privilégié** (`postautoalias`).
-- Le binaire lit la config (§11), le mail sur stdin, les métadonnées d'enveloppe en
+- Le binaire lit la config (§12), le mail sur stdin, les métadonnées d'enveloppe en
   arguments du pipe.
 
 ---
 
-## 11. Configuration du bot
+## 12. Configuration du bot
 
 Fichier de config **JSON** (ex. `/etc/postautoalias/config.json`). Le format JSON est
 choisi volontairement : il est pris en charge par la stdlib Go (`encoding/json`), ce
@@ -380,7 +421,7 @@ dépendance externe (le driver PostgreSQL) ». Voir `config.example.json`.
 
 ---
 
-## 12. Points à confirmer / hypothèses
+## 13. Points à confirmer / hypothèses
 
 Ces éléments sont des **valeurs par défaut** proposées, à valider :
 
@@ -396,7 +437,7 @@ Ces éléments sont des **valeurs par défaut** proposées, à valider :
 
 ---
 
-## 13. Périmètre v1 / hors périmètre
+## 14. Périmètre / hors périmètre
 
 **Inclus (v1)**
 - Création d'alias aléatoires déclenchée par mail authentifié.
@@ -406,7 +447,12 @@ Ces éléments sont des **valeurs par défaut** proposées, à valider :
 - Mail de confirmation.
 - Journalisation.
 
-**Hors périmètre (v2+)**
-- Suppression / révocation d'alias par mail.
-- Interface d'administration (listing, désactivation).
+**Inclus (v2)**
+- **Commandes par sujet** : `new`, `destroy <alias>`, aide (voir §10).
+- **Désactivation d'alias** par mail (`destroy`, propriétaire uniquement).
+- Mails d'aide et d'erreur explicites (aux expéditeurs autorisés uniquement).
+
+**Hors périmètre**
+- Interface d'administration (listing, gestion web).
 - Expiration automatique des alias.
+- Réactivation d'un alias désactivé par mail.
