@@ -87,7 +87,9 @@ func TestHandleUnauthenticated(t *testing.T) {
 	var logbuf bytes.Buffer
 	h.logw = &logbuf
 
-	code := h.Handle(context.Background(), input("", "exemple.com", "new"))
+	in := input("", "exemple.com", "new")
+	in.ClientAddr = "203.0.113.8"
+	code := h.Handle(context.Background(), in)
 
 	// OK (silent discard), not NoPerm: the envelope sender may be forged, and a
 	// non-zero exit after Postfix has queued the message would bounce to it
@@ -101,8 +103,10 @@ func TestHandleUnauthenticated(t *testing.T) {
 	if mailer.sent != 0 {
 		t.Errorf("no mail to unauthenticated sender, sent = %d", mailer.sent)
 	}
-	// Silent to the sender, but still logged locally for operators.
-	if got := logbuf.String(); !strings.Contains(got, "rejected unauthenticated sender") {
+	// Silent to the sender, but still logged locally (with the client IP) for
+	// operators and fail2ban.
+	if got := logbuf.String(); !strings.Contains(got, "rejected unauthenticated sender") ||
+		!strings.Contains(got, "client=203.0.113.8") {
 		t.Errorf("missing log line: %q", got)
 	}
 }
@@ -129,7 +133,9 @@ func TestHandleNotAllowed(t *testing.T) {
 	var logbuf bytes.Buffer
 	h.logw = &logbuf
 
-	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new"))
+	in := input("jean@exemple.com", "exemple.com", "new")
+	in.ClientAddr = "203.0.113.7"
+	code := h.Handle(context.Background(), in)
 
 	if code != exitcode.NoPerm {
 		t.Errorf("code = %d, want %d", code, exitcode.NoPerm)
@@ -140,10 +146,12 @@ func TestHandleNotAllowed(t *testing.T) {
 	if mailer.sent != 0 {
 		t.Errorf("no mail to unauthorized sender, sent = %d", mailer.sent)
 	}
-	// An unauthorized attempt must also be logged to the mail log.
+	// An unauthorized attempt must also be logged, with the client IP so
+	// fail2ban can ban the source.
 	if got := logbuf.String(); !strings.Contains(got, "rejected unauthorized sender") ||
+		!strings.Contains(got, "client=203.0.113.7") ||
 		!strings.Contains(got, `sasl="jean@exemple.com"`) {
-		t.Errorf("missing/!unexpected log line: %q", got)
+		t.Errorf("missing/unexpected log line: %q", got)
 	}
 }
 

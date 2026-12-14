@@ -38,9 +38,10 @@ type Mailer interface {
 
 // Input is the data extracted from the Postfix pipe invocation.
 type Input struct {
-	SASLUser string // authenticated identity (source of truth)
-	Domain   string // alias domain (recipient domain)
-	Raw      []byte // raw trigger message, read from stdin
+	SASLUser   string // authenticated identity (source of truth)
+	Domain     string // alias domain (recipient domain)
+	ClientAddr string // remote client IP (${client_address}), for the mail log
+	Raw        []byte // raw trigger message, read from stdin
 }
 
 // Handler ties the configuration, store and mailer together.
@@ -48,14 +49,18 @@ type Handler struct {
 	cfg    *config.Config
 	store  Store
 	mailer Mailer
-	logw   io.Writer // operational log sink; os.Stderr in production
+	logw   io.Writer // operational log sink; os.Stderr until SetLogWriter
 }
 
-// New builds a Handler. Operational log lines go to os.Stderr, which Postfix
-// captures into the mail log.
+// New builds a Handler. Operational log lines go to os.Stderr by default;
+// production injects a syslog writer with SetLogWriter so rejections land in
+// the mail log (where fail2ban can see them).
 func New(cfg *config.Config, store Store, mailer Mailer) *Handler {
 	return &Handler{cfg: cfg, store: store, mailer: mailer, logw: os.Stderr}
 }
+
+// SetLogWriter redirects operational log lines to w (e.g. a *syslog.Writer).
+func (h *Handler) SetLogWriter(w io.Writer) { h.logw = w }
 
 // Handle processes one request and returns a sysexits.h exit code. No mail is
 // ever sent to an unauthenticated or unauthorized sender; help, error and
@@ -70,6 +75,13 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 
 	user := strings.ToLower(strings.TrimSpace(in.SASLUser))
 
+	// client is logged on the rejection paths so fail2ban can ban the source.
+	// Postfix fills ${client_address}; it is empty for locally-injected mail.
+	client := strings.TrimSpace(in.ClientAddr)
+	if client == "" {
+		client = "-"
+	}
+
 	// 1. Must be authenticated.
 	//
 	// Exit OK (silent discard), NOT NoPerm: this is the only branch reachable by
@@ -83,7 +95,7 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		// Silent to the sender (no bounce), but logged locally: the mail log is
 		// where operators see unauthenticated clients hitting the trigger. The
 		// envelope/From is forgeable, so %q escapes it against log injection.
-		h.logf("rejected unauthenticated sender: from=%q", fromHeader)
+		h.logf("rejected unauthenticated sender: client=%s from=%q", client, fromHeader)
 		h.audit(ctx, core.AuditEntry{FromHeader: fromHeader, Outcome: core.OutcomeRejectedUnauth, Detail: "no SASL identity"})
 		return exitcode.OK
 	}
@@ -109,7 +121,7 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		// authenticated-but-unauthorized identity probing the trigger, in
 		// addition to the database audit trail. %q escapes any control bytes in
 		// the attacker-controlled From header to avoid log injection.
-		h.logf("rejected unauthorized sender: sasl=%q from=%q", user, fromHeader)
+		h.logf("rejected unauthorized sender: client=%s sasl=%q from=%q", client, user, fromHeader)
 		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeRejectedUnauthorized})
 		return exitcode.NoPerm
 	}
@@ -204,10 +216,12 @@ func (h *Handler) audit(ctx context.Context, e core.AuditEntry) {
 }
 
 // logf writes one operational log line to the handler's log sink. It is the
-// real-time counterpart to the database audit trail and is best-effort.
+// real-time counterpart to the database audit trail and is best-effort. The
+// program identity (tag) is added by the sink — syslog in production — so no
+// prefix is written here.
 func (h *Handler) logf(format string, args ...any) {
 	if h.logw == nil {
 		return
 	}
-	fmt.Fprintf(h.logw, "postautoalias: "+format+"\n", args...)
+	fmt.Fprintf(h.logw, format+"\n", args...)
 }
