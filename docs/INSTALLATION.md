@@ -113,8 +113,9 @@ SQL
 ```
 
 > Le rôle `postautoalias` est propriétaire des tables : il a déjà tous les droits
-> nécessaires (SELECT sur `aliases`/`allowed_senders`, INSERT sur `aliases`/`audit_log`).
-> Le bot n'exécute ni UPDATE ni DELETE en v1.
+> nécessaires (SELECT sur `aliases`/`allowed_senders`, INSERT sur `aliases`/`audit_log`,
+> et UPDATE sur `aliases` pour la commande `destroy` qui passe `active = FALSE`).
+> Le bot n'exécute aucun DELETE.
 
 ---
 
