@@ -84,6 +84,8 @@ func TestHandleUnauthenticated(t *testing.T) {
 	store := &fakeStore{}
 	mailer := &fakeMailer{}
 	h := New(testConfig(), store, mailer)
+	var logbuf bytes.Buffer
+	h.logw = &logbuf
 
 	code := h.Handle(context.Background(), input("", "exemple.com", "new"))
 
@@ -98,6 +100,10 @@ func TestHandleUnauthenticated(t *testing.T) {
 	}
 	if mailer.sent != 0 {
 		t.Errorf("no mail to unauthenticated sender, sent = %d", mailer.sent)
+	}
+	// Silent to the sender, but still logged locally for operators.
+	if got := logbuf.String(); !strings.Contains(got, "rejected unauthenticated sender") {
+		t.Errorf("missing log line: %q", got)
 	}
 }
 

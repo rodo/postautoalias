@@ -80,6 +80,10 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 	// Postfix should also reject the trigger at RCPT for unauthenticated clients
 	// (see docs/INSTALLATION.md §7.5); this is the in-process backstop.
 	if user == "" {
+		// Silent to the sender (no bounce), but logged locally: the mail log is
+		// where operators see unauthenticated clients hitting the trigger. The
+		// envelope/From is forgeable, so %q escapes it against log injection.
+		h.logf("rejected unauthenticated sender: from=%q", fromHeader)
 		h.audit(ctx, core.AuditEntry{FromHeader: fromHeader, Outcome: core.OutcomeRejectedUnauth, Detail: "no SASL identity"})
 		return exitcode.OK
 	}
