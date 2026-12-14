@@ -380,6 +380,38 @@ smtpd_recipient_restrictions =
 > postmap -q alias@example.com hash:/etc/postfix/postautoalias_reject_unauth   # -> REJECT ...
 > ```
 
+> **Variant — reusable restriction class (and a "strict SASL" option).** Instead of a
+> dedicated `REJECT` map, you can name the intent with a *restriction class*, consulted
+> **first** in the recipient restrictions:
+>
+> ```ini
+> # main.cf
+> smtpd_restriction_classes = require_sasl
+> require_sasl = permit_sasl_authenticated, reject
+>
+> smtpd_recipient_restrictions =
+>     check_recipient_access hash:/etc/postfix/postautoalias_trigger_auth
+>     permit_mynetworks
+>     permit_sasl_authenticated
+>     reject_unauth_destination
+> ```
+>
+> ```bash
+> echo 'alias@example.com   require_sasl' \
+>   | sudo tee /etc/postfix/postautoalias_trigger_auth
+> sudo postmap /etc/postfix/postautoalias_trigger_auth
+> ```
+>
+> Placed **first**, the map returns the class only for the trigger; every other address
+> falls through to the normal chain. The class then decides: authenticated → accepted,
+> otherwise → rejected. Equivalent to the `REJECT` map above, but reusable and explicit.
+>
+> Note: in this strict form, an **un**authenticated client from `mynetworks` is also
+> refused (the global `permit_mynetworks` is short-circuited for the trigger). To keep
+> network trust, write `require_sasl = permit_mynetworks, permit_sasl_authenticated,
+> reject` instead. Local injections (`sendmail`/`pickup`) do not go through `smtpd` and
+> are never affected.
+
 ### 7.6 Reload Postfix
 
 ```bash
