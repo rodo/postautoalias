@@ -22,6 +22,9 @@ type Store interface {
 	// returning the full created alias. It returns core.ErrRateLimited or
 	// core.ErrExhausted for those specific cases.
 	CreateAlias(ctx context.Context, createdBy, destination, domain string) (string, error)
+	// DeactivateAlias sets active = FALSE for an alias owned by owner, reporting
+	// the outcome via core.DeactivateStatus.
+	DeactivateAlias(ctx context.Context, alias, owner string) (core.DeactivateStatus, error)
 	LogAudit(ctx context.Context, e core.AuditEntry) error
 }
 
@@ -49,12 +52,14 @@ func New(cfg *config.Config, store Store, mailer Mailer) *Handler {
 	return &Handler{cfg: cfg, store: store, mailer: mailer}
 }
 
-// Handle processes one request and returns a sysexits.h exit code.
+// Handle processes one request and returns a sysexits.h exit code. No mail is
+// ever sent to an unauthenticated or unauthorized sender; help, error and
+// confirmation mails only go to authenticated, authorized senders.
 func (h *Handler) Handle(ctx context.Context, in Input) int {
-	fromHeader := ""
+	fromHeader, subject := "", ""
 	if len(in.Raw) > 0 {
 		if msg, err := mailmsg.Parse(bytes.NewReader(in.Raw)); err == nil {
-			fromHeader = msg.From
+			fromHeader, subject = msg.From, msg.Subject
 		}
 	}
 
@@ -76,7 +81,7 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		return exitcode.NoPerm
 	}
 
-	// 3. Sender must be allowed to create aliases.
+	// 3. Sender must be authorized. Below this point, replies are allowed.
 	allowed, err := h.store.IsAllowed(ctx, user)
 	if err != nil {
 		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeError, Detail: "is-allowed: " + err.Error()})
@@ -87,12 +92,27 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		return exitcode.NoPerm
 	}
 
-	// 4. Create the alias (quota-guarded, atomic in the store). The alias
-	//    redirects to the authenticated identity, never to a spoofable header.
+	// 4. Dispatch on the subject command.
+	cmd := mailmsg.ParseCommand(subject)
+	switch cmd.Kind {
+	case mailmsg.CmdNew:
+		return h.handleNew(ctx, user, domain, fromHeader)
+	case mailmsg.CmdDestroy:
+		return h.handleDestroy(ctx, user, fromHeader, cmd.Arg)
+	default: // CmdHelp
+		h.sendAndAudit(ctx, user, mailmsg.BuildHelp(h.cfg.Mail.BotFrom, user),
+			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeHelp})
+		return exitcode.OK
+	}
+}
+
+// handleNew creates an alias (quota-guarded) redirecting to the authenticated
+// identity, and sends the confirmation.
+func (h *Handler) handleNew(ctx context.Context, user, domain, fromHeader string) int {
 	alias, err := h.store.CreateAlias(ctx, user, user, domain)
 	switch {
 	case errors.Is(err, core.ErrRateLimited):
-		// Permanent reject: do NOT ask Postfix to retry (avoids a retry storm).
+		// Permanent reject, silently: do NOT ask Postfix to retry (retry storm).
 		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeRateLimited, Detail: err.Error()})
 		return exitcode.NoPerm
 	case errors.Is(err, core.ErrExhausted):
@@ -103,16 +123,57 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		return exitcode.TempFail
 	}
 
-	// 5. Send the confirmation. The alias already exists, so a send failure is
-	//    logged but not fatal.
 	msg := mailmsg.BuildConfirmation(h.cfg.Mail.BotFrom, user, h.cfg.Mail.ConfirmationSubject, alias, user)
-	if err := h.mailer.Send(ctx, h.cfg.Mail.BotFrom, []string{user}, msg); err != nil {
-		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeCreated, Alias: alias, Detail: "confirmation send failed: " + err.Error()})
+	h.sendAndAudit(ctx, user, msg, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeCreated, Alias: alias})
+	return exitcode.OK
+}
+
+// handleDestroy deactivates one of the sender's own aliases and replies with a
+// confirmation or an explicit error.
+func (h *Handler) handleDestroy(ctx context.Context, user, fromHeader, arg string) int {
+	target := strings.ToLower(strings.TrimSpace(arg))
+
+	// Validate the target is a well-formed alias in a managed domain.
+	if d := mailmsg.DomainOf(target); d == "" || !h.cfg.ManagesDomain(d) {
+		h.sendAndAudit(ctx, user, mailmsg.BuildError(h.cfg.Mail.BotFrom, user, "adresse d'alias invalide : "+arg),
+			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeDestroyFailed, Alias: target, Detail: "invalid target"})
 		return exitcode.OK
 	}
 
-	h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeCreated, Alias: alias})
+	status, err := h.store.DeactivateAlias(ctx, target, user)
+	if err != nil {
+		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeError, Alias: target, Detail: err.Error()})
+		return exitcode.TempFail
+	}
+
+	switch status {
+	case core.DeactivateDone:
+		h.sendAndAudit(ctx, user, mailmsg.BuildDestroyConfirmation(h.cfg.Mail.BotFrom, user, target),
+			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeDestroyed, Alias: target})
+	case core.DeactivateNotFound:
+		h.sendAndAudit(ctx, user, mailmsg.BuildError(h.cfg.Mail.BotFrom, user, "alias introuvable : "+target),
+			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeDestroyFailed, Alias: target, Detail: "not found"})
+	case core.DeactivateNotOwned:
+		h.sendAndAudit(ctx, user, mailmsg.BuildError(h.cfg.Mail.BotFrom, user, "cet alias ne vous appartient pas : "+target),
+			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeDestroyFailed, Alias: target, Detail: "not owned"})
+	case core.DeactivateAlreadyInactive:
+		h.sendAndAudit(ctx, user, mailmsg.BuildError(h.cfg.Mail.BotFrom, user, "alias déjà inactif : "+target),
+			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeDestroyFailed, Alias: target, Detail: "already inactive"})
+	}
 	return exitcode.OK
+}
+
+// sendAndAudit sends a message to an authorized sender and records the outcome.
+// A send failure is logged (appended to the entry detail) but never fatal: any
+// state change has already happened.
+func (h *Handler) sendAndAudit(ctx context.Context, to string, msg []byte, e core.AuditEntry) {
+	if err := h.mailer.Send(ctx, h.cfg.Mail.BotFrom, []string{to}, msg); err != nil {
+		if e.Detail != "" {
+			e.Detail += "; "
+		}
+		e.Detail += "send failed: " + err.Error()
+	}
+	h.audit(ctx, e)
 }
 
 // audit records an attempt on a best-effort basis.

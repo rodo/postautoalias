@@ -37,6 +37,56 @@ func TestDomainOf(t *testing.T) {
 	}
 }
 
+func TestParseCommand(t *testing.T) {
+	cases := []struct {
+		subject  string
+		wantKind CmdKind
+		wantArg  string
+	}{
+		{"new", CmdNew, ""},
+		{"  new  ", CmdNew, ""},
+		{"NEW", CmdNew, ""},
+		{"New", CmdNew, ""},
+		{"new alias", CmdHelp, ""}, // extra token -> help
+		{"destroy a@exemple.com", CmdDestroy, "a@exemple.com"},
+		{"DESTROY a@exemple.com", CmdDestroy, "a@exemple.com"},
+		{"destroy", CmdHelp, ""},     // missing argument -> help
+		{"destroy a b", CmdHelp, ""}, // too many tokens -> help
+		{"", CmdHelp, ""},            // empty -> help
+		{"   ", CmdHelp, ""},         // whitespace -> help
+		{"help", CmdHelp, ""},        // unknown -> help
+		{"foo bar baz", CmdHelp, ""}, // unknown -> help
+	}
+	for _, tc := range cases {
+		t.Run(tc.subject, func(t *testing.T) {
+			got := ParseCommand(tc.subject)
+			if got.Kind != tc.wantKind || got.Arg != tc.wantArg {
+				t.Errorf("ParseCommand(%q) = {%v, %q}, want {%v, %q}",
+					tc.subject, got.Kind, got.Arg, tc.wantKind, tc.wantArg)
+			}
+		})
+	}
+}
+
+func TestBuildHelpAndError(t *testing.T) {
+	help := string(BuildHelp("bot@exemple.com", "jean@exemple.com"))
+	for _, want := range []string{"Subject: Commandes disponibles", "new", "destroy <alias>"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help missing %q:\n%s", want, help)
+		}
+	}
+
+	errMsg := string(BuildError("bot@exemple.com", "jean@exemple.com", "alias introuvable : x@exemple.com"))
+	if !strings.Contains(errMsg, "alias introuvable : x@exemple.com") {
+		t.Errorf("error missing reason:\n%s", errMsg)
+	}
+
+	destroy := string(BuildDestroyConfirmation("bot@exemple.com", "jean@exemple.com", "a1b2c3d4@exemple.com"))
+	if !strings.Contains(destroy, "Subject: Alias désactivé : a1b2c3d4@exemple.com") {
+		t.Errorf("destroy confirmation subject wrong:\n%s", destroy)
+	}
+}
+
 func TestBuildConfirmation(t *testing.T) {
 	msg := string(BuildConfirmation(
 		"bot@exemple.com", "jean@exemple.com",

@@ -139,6 +139,41 @@ func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain 
 	return "", core.ErrExhausted
 }
 
+// DeactivateAlias implements the 'destroy' command: it sets active = FALSE for
+// an alias owned by owner. The row is locked FOR UPDATE to avoid races. The
+// returned status lets the caller craft an explicit message.
+func (s *Store) DeactivateAlias(ctx context.Context, alias, owner string) (core.DeactivateStatus, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("store: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit
+
+	var createdBy string
+	var active bool
+	err = tx.QueryRow(ctx,
+		`SELECT created_by, active FROM aliases WHERE alias = $1 FOR UPDATE`, alias).
+		Scan(&createdBy, &active)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return core.DeactivateNotFound, nil
+	case err != nil:
+		return 0, fmt.Errorf("store: deactivate lookup: %w", err)
+	case createdBy != owner:
+		return core.DeactivateNotOwned, nil
+	case !active:
+		return core.DeactivateAlreadyInactive, nil
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE aliases SET active = FALSE WHERE alias = $1`, alias); err != nil {
+		return 0, fmt.Errorf("store: deactivate update: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("store: deactivate commit: %w", err)
+	}
+	return core.DeactivateDone, nil
+}
+
 // usage counts creations over the sliding windows, per-sender and globally.
 // Intervals are fixed SQL literals; the only parameter is the sender address.
 func (s *Store) usage(ctx context.Context, tx pgx.Tx, user string) (ratelimit.Usage, error) {

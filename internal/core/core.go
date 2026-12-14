@@ -10,10 +10,23 @@ type Outcome string
 
 const (
 	OutcomeCreated              Outcome = "created"
+	OutcomeDestroyed            Outcome = "destroyed"
+	OutcomeDestroyFailed        Outcome = "destroy_failed"
+	OutcomeHelp                 Outcome = "help"
 	OutcomeRejectedUnauthorized Outcome = "rejected_unauthorized"
 	OutcomeRejectedUnauth       Outcome = "rejected_unauthenticated"
 	OutcomeRateLimited          Outcome = "rate_limited"
 	OutcomeError                Outcome = "error"
+)
+
+// DeactivateStatus is the result of a 'destroy' command at the storage layer.
+type DeactivateStatus int
+
+const (
+	DeactivateDone            DeactivateStatus = iota // alias was active and is now inactive
+	DeactivateNotFound                                // no such alias
+	DeactivateNotOwned                                // alias exists but belongs to someone else
+	DeactivateAlreadyInactive                         // alias exists, owned, but already inactive
 )
 
 // AuditEntry is one row to append to the audit_log table.

@@ -37,8 +37,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
     at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     sasl_user    TEXT,
     from_header  TEXT,
-    outcome      TEXT        NOT NULL,     -- created | rejected_unauthorized
-                                           -- | rejected_unauthenticated | rate_limited | error
+    outcome      TEXT        NOT NULL,     -- created | destroyed | destroy_failed | help
+                                           -- | rejected_unauthorized | rejected_unauthenticated
+                                           -- | rate_limited | error
     alias        TEXT,
     detail       TEXT
 );

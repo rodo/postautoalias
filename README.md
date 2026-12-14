@@ -1,12 +1,22 @@
 # postautoalias
 
-Bot Postfix de création automatique d'alias. Un expéditeur **authentifié (SASL)** et
-**autorisé** envoie un mail à une adresse déclencheuse ; le bot crée un alias aléatoire
-unique qui redirige vers l'adresse de l'expéditeur, l'enregistre en PostgreSQL, et
-renvoie l'alias par mail de confirmation.
+Bot Postfix de gestion d'alias par mail. Un expéditeur **authentifié (SASL)** et
+**autorisé** envoie un mail à une adresse déclencheuse ; la **commande est lue dans le
+sujet** et le bot répond par mail.
 
 - Spécifications complètes : [`SPECIFICATIONS.md`](SPECIFICATIONS.md)
 - Guide d'installation (PostgreSQL + Postfix pas à pas) : [`docs/INSTALLATION.md`](docs/INSTALLATION.md)
+
+## Commandes (dans le sujet du mail)
+
+| Sujet | Effet | Réponse |
+|---|---|---|
+| `new` | crée un alias aléatoire unique redirigé vers l'expéditeur | mail de confirmation avec l'alias |
+| `destroy <alias>` | désactive un de **vos** alias (ex. `destroy a1b2c3d4@exemple.com`) | mail de confirmation |
+| *(autre / vide)* | — | mail d'aide listant les commandes |
+
+Un mail n'est **jamais** envoyé à un expéditeur non authentifié ou non autorisé (silence).
+Les mails (confirmation, aide, erreur explicite) ne partent qu'aux expéditeurs autorisés.
 
 ## Principes
 
