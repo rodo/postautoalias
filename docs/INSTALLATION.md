@@ -214,6 +214,21 @@ Dans `main.cf` :
 virtual_alias_maps = pgsql:/etc/postfix/pgsql-aliases.cf
 ```
 
+> ⚠️ **Si vous utilisez déjà des alias virtuels** (statiques ou autres), ne **remplacez
+> pas** la valeur existante : Postfix consulte les maps `virtual_alias_maps` dans
+> l'ordre, séparées par des espaces (ou des virgules). **Ajoutez** la map pgsql à la
+> suite des vôtres. Par exemple, si vous aviez :
+> ```ini
+> virtual_alias_maps = hash:/etc/postfix/virtual
+> ```
+> remplacez par :
+> ```ini
+> virtual_alias_maps = hash:/etc/postfix/virtual pgsql:/etc/postfix/pgsql-aliases.cf
+> ```
+> Vérifiez la valeur effective avec `postconf virtual_alias_maps`. L'ordre n'a pas
+> d'importance ici : les alias statiques et ceux de postautoalias vivent dans des
+> espaces de noms disjoints (local-parts aléatoires), donc aucune collision.
+
 > `%s` est le placeholder de Postfix ; son client pgsql échappe la valeur recherchée.
 > C'est la seule requête que Postfix exécute lui-même.
 
