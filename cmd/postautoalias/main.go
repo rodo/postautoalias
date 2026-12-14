@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/syslog"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -87,7 +88,7 @@ func run() int {
 		return exitcode.Config
 	}
 
-	// Postfix pipe argv: nexthop sender recipient domain sasl_username.
+	// Postfix pipe argv: nexthop sender recipient domain sasl_username client_address.
 	args := os.Args[1:]
 	var in handler.Input
 	if len(args) >= 4 {
@@ -95,6 +96,9 @@ func run() int {
 	}
 	if len(args) >= 5 {
 		in.SASLUser = args[4]
+	}
+	if len(args) >= 6 {
+		in.ClientAddr = args[5]
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxMessageBytes))
@@ -123,5 +127,12 @@ func run() int {
 	defer pool.Close()
 
 	h := handler.New(cfg, store.New(pool, cfg), mailer.NewSendmail())
+	// Send operational rejection logs to syslog (mail facility) so they land in
+	// the mail log as clean, standalone lines for fail2ban — independent of how
+	// Postfix captures the pipe command's stderr. Fall back to stderr on failure.
+	if sl, err := syslog.New(syslog.LOG_MAIL|syslog.LOG_WARNING, "postautoalias"); err == nil {
+		h.SetLogWriter(sl)
+		defer sl.Close()
+	}
 	return h.Handle(ctx, in)
 }

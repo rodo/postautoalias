@@ -240,12 +240,16 @@ Ajoutez à la fin de `/etc/postfix/master.cf` :
 ```
 postautoalias unix - n n - - pipe
   flags=DRhu user=postautoalias
-  argv=/opt/postautoalias/bin/postautoalias ${nexthop} ${sender} ${recipient} ${domain} ${sasl_username}
+  argv=/opt/postautoalias/bin/postautoalias ${nexthop} ${sender} ${recipient} ${domain} ${sasl_username} ${client_address}
 ```
 
-L'ordre des arguments est important : le bot lit `${domain}` (4ᵉ) et `${sasl_username}`
-(5ᵉ). `${sasl_username}` est l'**identité authentifiée** : c'est la seule source de
-confiance (l'en-tête `From` n'est jamais utilisé pour l'autorisation).
+L'ordre des arguments est important : le bot lit `${domain}` (4ᵉ), `${sasl_username}`
+(5ᵉ) et `${client_address}` (6ᵉ). `${sasl_username}` est l'**identité authentifiée** :
+c'est la seule source de confiance (l'en-tête `From` n'est jamais utilisé pour
+l'autorisation). `${client_address}` est l'IP du client distant ; il n'intervient pas
+dans l'autorisation, il n'est **journalisé** que sur les rejets pour permettre un
+bannissement fail2ban (voir §10.1). Il est facultatif : si vous l'omettez, le bot
+fonctionne mais les logs de rejet porteront `client=-`.
 
 ### 7.3 Router l'adresse déclencheuse
 
@@ -416,12 +420,23 @@ autorisés** ; sinon silence total.
 
 ## 9. Dépannage
 
-Les logs du bot (stderr) et des livraisons apparaissent dans le journal Postfix :
+Les livraisons apparaissent dans le journal Postfix. Les **rejets** (expéditeur non
+authentifié ou non autorisé) sont en plus journalisés par le bot via syslog (facilité
+`mail`, tag `postautoalias`), donc dans le même fichier :
 
 ```bash
 sudo journalctl -u postfix -f
 # ou
 sudo tail -f /var/log/mail.log
+# ne voir que les rejets du bot :
+sudo grep -E 'postautoalias\[[0-9]+\]: rejected ' /var/log/mail.log
+```
+
+Exemple de lignes de rejet (exploitées par fail2ban, §10.1) :
+
+```
+hôte postautoalias[2451]: rejected unauthorized sender: client=203.0.113.7 sasl="jean@exemple.com" from="jean@exemple.com"
+hôte postautoalias[2460]: rejected unauthenticated sender: client=203.0.113.9 from="pirate@ailleurs.net"
 ```
 
 La table `audit_log` trace chaque tentative. Interprétation des codes de sortie
@@ -446,9 +461,12 @@ Test manuel du binaire (simule l'appel de Postfix) :
 ```bash
 printf 'From: jean@exemple.com\r\nSubject: new\r\n\r\n' | \
   sudo -u postautoalias /opt/postautoalias/bin/postautoalias \
-    "" "jean@exemple.com" "alias@exemple.com" "exemple.com" "jean@exemple.com"
+    "" "jean@exemple.com" "alias@exemple.com" "exemple.com" "jean@exemple.com" "203.0.113.7"
 echo "exit=$?"
 ```
+
+Le 6ᵉ argument (`203.0.113.7`) simule `${client_address}` ; il n'apparaît que dans les
+lignes de rejet (syslog, tag `postautoalias`).
 
 ---
 
@@ -465,6 +483,64 @@ echo "exit=$?"
 - **Utilisateur dédié non privilégié** (`postautoalias`, `nologin`) pour l'exécution.
 - **TLS obligatoire** sur submission (`smtpd_tls_security_level=encrypt`) pour ne pas
   exposer les identifiants SASL.
+
+### 10.1 Bannir les abus avec fail2ban
+
+Le bot journalise chaque **rejet** sur syslog (facilité `mail`, tag `postautoalias`,
+donc dans `/var/log/mail.log`) avec l'**IP du client** issue de `${client_address}` :
+
+```
+postautoalias[2451]: rejected unauthorized sender: client=203.0.113.7 sasl="jean@exemple.com" from="…"
+postautoalias[2460]: rejected unauthenticated sender: client=203.0.113.9 from="…"
+```
+
+- `rejected unauthorized` : client **authentifié** mais absent de `allowed_senders`
+  (identité SASL volée/non habilitée qui sonde l'adresse déclencheuse).
+- `rejected unauthenticated` : client **sans SASL** atteignant le déclencheur. Si le
+  blocage au `RCPT` (§7.5) est en place, ce cas ne devrait pas arriver ; la règle sert
+  alors de filet et détecte les sondes.
+
+> Prérequis : l'argument `${client_address}` doit figurer dans `master.cf` (§7.2),
+> sinon les lignes portent `client=-` et fail2ban n'a aucune IP à bannir.
+
+**Filtre** `/etc/fail2ban/filter.d/postautoalias.conf` :
+
+```ini
+[Definition]
+# On bannit les deux types de rejet. Pour ne viser que les comptes autorisés
+# compromis, remplacer "(?:unauthorized|unauthenticated)" par "unauthorized".
+failregex = postautoalias(?:\[\d+\])?: rejected (?:unauthorized|unauthenticated) sender: client=<HOST>\b
+ignoreregex =
+```
+
+**Jail** `/etc/fail2ban/jail.d/postautoalias.conf` :
+
+```ini
+[postautoalias]
+enabled  = true
+filter   = postautoalias
+logpath  = /var/log/mail.log
+backend  = auto
+maxretry = 3
+findtime = 1h
+bantime  = 24h
+# ports fermés au client banni (action iptables/nftables par défaut)
+port     = smtp,submission,submissions
+```
+
+Vérifier le filtre sur les logs existants, puis (re)charger fail2ban :
+
+```bash
+# teste la regex et affiche les IP/among matchées (0 ban réel)
+sudo fail2ban-regex /var/log/mail.log /etc/fail2ban/filter.d/postautoalias.conf
+
+sudo systemctl reload fail2ban
+sudo fail2ban-client status postautoalias
+```
+
+> Note : sur un serveur multi-domaines partagé, un même NAT peut masquer plusieurs
+> clients légitimes derrière une IP. Ajustez `maxretry`/`findtime`/`bantime` et, au
+> besoin, `ignoreip` pour vos plages de confiance.
 
 ---
 
