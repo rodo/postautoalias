@@ -102,6 +102,14 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "postautoalias: read stdin:", err)
 		return exitcode.TempFail
 	}
+	// Drain anything past the cap. Postfix writes the whole message to the
+	// pipe; if we exit without consuming it, Postfix's write fails with EPIPE
+	// and it treats the delivery as failed — retrying and recreating the alias,
+	// which burns the sender/global creation quota (CWE-400).
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		fmt.Fprintln(os.Stderr, "postautoalias: drain stdin:", err)
+		return exitcode.TempFail
+	}
 	in.Raw = raw
 
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
