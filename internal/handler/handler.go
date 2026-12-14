@@ -66,9 +66,17 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 	user := strings.ToLower(strings.TrimSpace(in.SASLUser))
 
 	// 1. Must be authenticated.
+	//
+	// Exit OK (silent discard), NOT NoPerm: this is the only branch reachable by
+	// an unauthenticated client, whose envelope sender may be forged. Postfix has
+	// already queued the message by the time the pipe runs, so a non-zero exit
+	// would make it emit a bounce to that forged address — backscatter (CWE-406).
+	// Discarding silently keeps the bot from ever amplifying mail to third parties.
+	// Postfix should also reject the trigger at RCPT for unauthenticated clients
+	// (see docs/INSTALLATION.md §7.5); this is the in-process backstop.
 	if user == "" {
 		h.audit(ctx, core.AuditEntry{FromHeader: fromHeader, Outcome: core.OutcomeRejectedUnauth, Detail: "no SASL identity"})
-		return exitcode.NoPerm
+		return exitcode.OK
 	}
 
 	// 2. Domain must be served by this instance.

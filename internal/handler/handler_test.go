@@ -85,8 +85,11 @@ func TestHandleUnauthenticated(t *testing.T) {
 
 	code := h.Handle(context.Background(), input("", "exemple.com", "new"))
 
-	if code != exitcode.NoPerm {
-		t.Errorf("code = %d, want %d", code, exitcode.NoPerm)
+	// OK (silent discard), not NoPerm: the envelope sender may be forged, and a
+	// non-zero exit after Postfix has queued the message would bounce to it
+	// (backscatter, CWE-406). The message is dropped and only audited.
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d (silent discard, no bounce)", code, exitcode.OK)
 	}
 	if store.lastOutcome() != core.OutcomeRejectedUnauth {
 		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeRejectedUnauth)

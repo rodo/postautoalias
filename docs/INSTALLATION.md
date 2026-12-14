@@ -429,15 +429,17 @@ La table `audit_log` trace chaque tentative. Interprétation des codes de sortie
 
 | Symptôme | Cause probable | Piste |
 |---|---|---|
-| `outcome = rejected_unauthenticated` | `${sasl_username}` vide | Le mail n'est pas passé par submission authentifié ; vérifier §7.4 |
+| `outcome = rejected_unauthenticated` | `${sasl_username}` vide | Le mail n'est pas passé par submission authentifié ; vérifier §7.4. Le bot le jette silencieusement (exit `0`, pas de bounce) ; bloquez-le aussi au `RCPT` (§7.5) |
 | `outcome = rejected_unauthorized` | identité absente/inactive dans `allowed_senders` | Ajouter l'adresse (§6) |
 | `outcome = rate_limited` | limite atteinte | Voir `rate_limits` (§5) et `audit_log.detail` (`scope/window`) |
 | `outcome = error` + rejet temporaire | base injoignable, domaine non géré | Vérifier le DSN, `managed_domains`, PostgreSQL |
 | Rien ne se passe | routage | Vérifier `transport_maps` + `postmap`, et que `alias@…` n'est pas dans `aliases` |
 
-Codes de sortie (vers Postfix) : `0` succès, `75` (EX_TEMPFAIL) → Postfix réessaie
-plus tard, `77` (EX_NOPERM) → rejet permanent (non authentifié, non autorisé, limite
-atteinte), `78` (EX_CONFIG) → config illisible/invalide.
+Codes de sortie (vers Postfix) : `0` succès **ou** rejet silencieux d'un mail non
+authentifié (jeté sans bounce, pour ne pas renvoyer de *backscatter* à une enveloppe
+falsifiée), `75` (EX_TEMPFAIL) → Postfix réessaie plus tard, `77` (EX_NOPERM) → rejet
+permanent (expéditeur authentifié mais non autorisé, ou limite atteinte), `78`
+(EX_CONFIG) → config illisible/invalide.
 
 Test manuel du binaire (simule l'appel de Postfix) :
 
