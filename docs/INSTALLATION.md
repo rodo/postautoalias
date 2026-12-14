@@ -256,6 +256,51 @@ sudo postmap /etc/postfix/transport
 > alias créés, eux, sont de simples local-parts aléatoires : ils ne collisionnent pas
 > avec l'adresse déclencheuse.
 
+#### Cas d'un domaine de mailbox virtuel (`virtual_mailbox_domains`)
+
+Si le domaine de l'adresse déclencheuse est servi comme **domaine de mailbox virtuel**
+(cas le plus courant des serveurs multi-domaines : mailcow, iRedMail, config manuelle…),
+`transport_maps` **ne suffit pas**. Postfix valide le destinataire au stade `RCPT`
+contre `virtual_mailbox_maps`, et comme `alias@exemple.com` n'y figure pas, il rejette
+*avant* de router :
+
+```
+<alias@exemple.com>: Recipient address rejected: User unknown in virtual mailbox table
+```
+
+Pour confirmer la classe du domaine :
+
+```bash
+postconf virtual_mailbox_domains virtual_alias_domains virtual_mailbox_maps transport_maps
+```
+
+Il faut alors **déclarer l'adresse comme destinataire valide**, en plus de la router. La
+valeur stockée ne sert qu'à passer la validation `RCPT` : `transport_maps` étant
+prioritaire, la remise part vers le pipe et la « remise mailbox » n'a jamais lieu.
+
+```bash
+# 1. marquer l'adresse comme destinataire connu (map dédiée, ajoutée aux existantes)
+echo 'alias@exemple.com   trigger' | sudo tee /etc/postfix/postautoalias_trigger
+sudo postmap /etc/postfix/postautoalias_trigger
+```
+
+```ini
+# main.cf — APPEND à la valeur existante, ne pas la remplacer
+virtual_mailbox_maps = <vos_maps_existantes> hash:/etc/postfix/postautoalias_trigger
+```
+
+```bash
+sudo postfix reload
+# vérifications
+postmap -q alias@exemple.com hash:/etc/postfix/postautoalias_trigger   # -> trigger (destinataire valide)
+postmap -q alias@exemple.com hash:/etc/postfix/transport               # -> postautoalias: (routage)
+```
+
+> Alternative : déclarer l'adresse dans `virtual_alias_maps` (statique) la rendrait
+> aussi valide, mais elle serait **réécrite** — il faudrait alors la mapper vers une
+> adresse elle-même routée vers le pipe. La map `virtual_mailbox_maps` « dummy »
+> ci-dessus est plus directe et sans effet de bord.
+
 ### 7.4 Exiger l'authentification (submission)
 
 Les expéditeurs doivent passer par le port **submission (587)** authentifié. Vérifiez
