@@ -19,7 +19,8 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27'   # latest supported line -> clean stdlib
+          go-version: 'stable'   # latest patched stable release
+          check-latest: true
           cache: true
 
       - name: Test
