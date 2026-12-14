@@ -16,8 +16,8 @@ CREATE TABLE IF NOT EXISTS aliases (
 );
 
 CREATE INDEX IF NOT EXISTS aliases_destination_idx  ON aliases (destination);
-CREATE INDEX IF NOT EXISTS aliases_created_by_idx    ON aliases (created_by);
--- Comptage par fenêtre temporelle (rate limiting).
+-- Comptage par fenêtre temporelle (rate limiting) ; couvre aussi les
+-- recherches par created_by seul (colonne de tête).
 CREATE INDEX IF NOT EXISTS aliases_creator_time_idx  ON aliases (created_by, created_at);
 CREATE INDEX IF NOT EXISTS aliases_created_at_idx     ON aliases (created_at);
 
