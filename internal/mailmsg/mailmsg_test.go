@@ -3,6 +3,7 @@ package mailmsg
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParse(t *testing.T) {
@@ -19,6 +20,38 @@ func TestParse(t *testing.T) {
 	}
 	if in.Subject != "test" {
 		t.Errorf("Subject = %q, want test", in.Subject)
+	}
+}
+
+func TestParseFromClamped(t *testing.T) {
+	// A malformed, oversized From header must be retained for auditing but
+	// bounded, so it cannot grow audit_log.from_header without limit (CWE-770).
+	huge := strings.Repeat("a", 5000) // no "@", so mail.ParseAddress fails
+	raw := "From: " + huge + "\r\n" +
+		"Subject: test\r\n" +
+		"\r\n" +
+		"corps\r\n"
+	in, err := Parse(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got := utf8.RuneCountInString(in.From); got != maxFromLen {
+		t.Errorf("len(From) = %d, want %d", got, maxFromLen)
+	}
+}
+
+func TestClampRuneBoundary(t *testing.T) {
+	// Truncation must land on a rune boundary so the result stays valid UTF-8.
+	s := strings.Repeat("é", 400) // 2 bytes per rune, 400 runes
+	got := clamp(s, maxFromLen)
+	if utf8.RuneCountInString(got) != maxFromLen {
+		t.Errorf("rune count = %d, want %d", utf8.RuneCountInString(got), maxFromLen)
+	}
+	if !utf8.ValidString(got) {
+		t.Errorf("clamp produced invalid UTF-8: %q", got)
+	}
+	if short := clamp("hello", maxFromLen); short != "hello" {
+		t.Errorf("clamp shortened a value under the cap: %q", short)
 	}
 }
 

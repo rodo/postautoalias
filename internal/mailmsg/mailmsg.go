@@ -8,7 +8,16 @@ import (
 	"io"
 	"net/mail"
 	"strings"
+	"unicode/utf8"
 )
+
+// maxFromLen caps, in characters, the From value we retain. A valid address is
+// at most 254 octets (RFC 5321 §4.5.3.1); anything longer is malformed and kept
+// only for auditing. Bounding it here stops an attacker reaching the trigger
+// address from writing arbitrarily large From headers to audit_log.from_header
+// and growing storage without limit (CWE-770). Kept in sync with the CHECK in
+// migrations/0002_bound_from_header.sql.
+const maxFromLen = 256
 
 // Incoming holds the few fields we care about from the trigger message.
 // The authenticated SASL identity — not these headers — is the source of truth
@@ -31,8 +40,26 @@ func Parse(r io.Reader) (*Incoming, error) {
 		} else {
 			in.From = strings.TrimSpace(f)
 		}
+		in.From = clamp(in.From, maxFromLen)
 	}
 	return in, nil
+}
+
+// clamp truncates s to at most maxRunes runes, on a rune boundary so the result
+// is always valid UTF-8 (a half-encoded rune would make the audit INSERT fail
+// on a UTF-8 database).
+func clamp(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
 }
 
 // CmdKind is the command carried in the trigger message subject.

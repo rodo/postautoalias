@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/rodo/postautoalias/internal/config"
@@ -82,6 +84,8 @@ func TestHandleUnauthenticated(t *testing.T) {
 	store := &fakeStore{}
 	mailer := &fakeMailer{}
 	h := New(testConfig(), store, mailer)
+	var logbuf bytes.Buffer
+	h.logw = &logbuf
 
 	code := h.Handle(context.Background(), input("", "exemple.com", "new"))
 
@@ -96,6 +100,10 @@ func TestHandleUnauthenticated(t *testing.T) {
 	}
 	if mailer.sent != 0 {
 		t.Errorf("no mail to unauthenticated sender, sent = %d", mailer.sent)
+	}
+	// Silent to the sender, but still logged locally for operators.
+	if got := logbuf.String(); !strings.Contains(got, "rejected unauthenticated sender") {
+		t.Errorf("missing log line: %q", got)
 	}
 }
 
@@ -118,6 +126,8 @@ func TestHandleNotAllowed(t *testing.T) {
 	store := &fakeStore{allowed: false}
 	mailer := &fakeMailer{}
 	h := New(testConfig(), store, mailer)
+	var logbuf bytes.Buffer
+	h.logw = &logbuf
 
 	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new"))
 
@@ -129,6 +139,11 @@ func TestHandleNotAllowed(t *testing.T) {
 	}
 	if mailer.sent != 0 {
 		t.Errorf("no mail to unauthorized sender, sent = %d", mailer.sent)
+	}
+	// An unauthorized attempt must also be logged to the mail log.
+	if got := logbuf.String(); !strings.Contains(got, "rejected unauthorized sender") ||
+		!strings.Contains(got, `sasl="jean@exemple.com"`) {
+		t.Errorf("missing/!unexpected log line: %q", got)
 	}
 }
 
