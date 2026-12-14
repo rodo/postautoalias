@@ -1,0 +1,145 @@
+// Package store is the PostgreSQL-backed persistence layer. It is the only
+// package that imports the database driver. All queries are parameterized;
+// no value from the incoming mail is ever concatenated into SQL.
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/rquiedeville/postautoalias/internal/alias"
+	"github.com/rquiedeville/postautoalias/internal/config"
+	"github.com/rquiedeville/postautoalias/internal/core"
+	"github.com/rquiedeville/postautoalias/internal/ratelimit"
+)
+
+// uniqueViolation is the PostgreSQL SQLSTATE for a unique constraint violation.
+const uniqueViolation = "23505"
+
+// Store wraps a connection pool and the configuration.
+type Store struct {
+	pool *pgxpool.Pool
+	cfg  *config.Config
+}
+
+// New builds a Store.
+func New(pool *pgxpool.Pool, cfg *config.Config) *Store {
+	return &Store{pool: pool, cfg: cfg}
+}
+
+// IsAllowed reports whether user is an active authorized sender.
+func (s *Store) IsAllowed(ctx context.Context, user string) (bool, error) {
+	const q = `SELECT 1 FROM allowed_senders WHERE address = $1 AND active = TRUE`
+	var one int
+	switch err := s.pool.QueryRow(ctx, q, user).Scan(&one); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("store: is-allowed: %w", err)
+	}
+	return true, nil
+}
+
+// LogAudit appends one row to audit_log on a best-effort basis.
+func (s *Store) LogAudit(ctx context.Context, e core.AuditEntry) error {
+	const q = `INSERT INTO audit_log (sasl_user, from_header, outcome, alias, detail)
+	           VALUES ($1, $2, $3, $4, $5)`
+	_, err := s.pool.Exec(ctx, q,
+		nullable(e.SASLUser), nullable(e.FromHeader), string(e.Outcome),
+		nullable(e.Alias), nullable(e.Detail))
+	if err != nil {
+		return fmt.Errorf("store: log-audit: %w", err)
+	}
+	return nil
+}
+
+// CreateAlias enforces the rate limits and inserts a new alias inside a single
+// transaction. A per-sender advisory lock serializes concurrent creations so
+// the limits cannot be bypassed by racing requests. On a unique-constraint
+// collision the local-part is regenerated up to MaxAttempts times.
+func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain string) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("store: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit
+
+	// Serialize concurrent creations for this sender.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, createdBy); err != nil {
+		return "", fmt.Errorf("store: lock: %w", err)
+	}
+
+	usage, err := s.usage(ctx, tx, createdBy)
+	if err != nil {
+		return "", err
+	}
+	policy := ratelimit.Policy{PerSender: s.cfg.RateLimits.PerSender, Global: s.cfg.RateLimits.Global}
+	if d := ratelimit.Check(usage, policy); !d.Allowed {
+		return "", fmt.Errorf("%w: %s/%s", core.ErrRateLimited, d.Scope, d.Window)
+	}
+
+	const insert = `INSERT INTO aliases (alias, destination, domain, created_by)
+	                VALUES ($1, $2, $3, $4)`
+	for attempt := 0; attempt < s.cfg.Alias.MaxAttempts; attempt++ {
+		local, err := alias.Generate(s.cfg.Alias.Length, s.cfg.Alias.Charset)
+		if err != nil {
+			return "", fmt.Errorf("store: generate: %w", err)
+		}
+		full := local + "@" + domain
+		_, err = tx.Exec(ctx, insert, full, destination, domain, createdBy)
+		if err == nil {
+			if err := tx.Commit(ctx); err != nil {
+				return "", fmt.Errorf("store: commit: %w", err)
+			}
+			return full, nil
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
+			continue // collision, try another local-part
+		}
+		return "", fmt.Errorf("store: insert: %w", err)
+	}
+	return "", core.ErrExhausted
+}
+
+// usage counts creations over the sliding windows, per-sender and globally.
+// Intervals are fixed SQL literals; the only parameter is the sender address.
+func (s *Store) usage(ctx context.Context, tx pgx.Tx, user string) (ratelimit.Usage, error) {
+	var u ratelimit.Usage
+	const perSenderQ = `
+	  SELECT
+	    count(*) FILTER (WHERE created_at >= now() - interval '1 hour'),
+	    count(*) FILTER (WHERE created_at >= now() - interval '1 day'),
+	    count(*) FILTER (WHERE created_at >= now() - interval '1 year'),
+	    count(*)
+	  FROM aliases WHERE created_by = $1`
+	if err := tx.QueryRow(ctx, perSenderQ, user).Scan(
+		&u.PerSender.Hour, &u.PerSender.Day, &u.PerSender.Year, &u.PerSender.Total); err != nil {
+		return u, fmt.Errorf("store: usage per-sender: %w", err)
+	}
+	const globalQ = `
+	  SELECT
+	    count(*) FILTER (WHERE created_at >= now() - interval '1 hour'),
+	    count(*) FILTER (WHERE created_at >= now() - interval '1 day'),
+	    count(*) FILTER (WHERE created_at >= now() - interval '1 year'),
+	    count(*)
+	  FROM aliases`
+	if err := tx.QueryRow(ctx, globalQ).Scan(
+		&u.Global.Hour, &u.Global.Day, &u.Global.Year, &u.Global.Total); err != nil {
+		return u, fmt.Errorf("store: usage global: %w", err)
+	}
+	return u, nil
+}
+
+// nullable maps an empty string to a SQL NULL.
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}

@@ -1,0 +1,91 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeTemp(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatalf("write temp config: %v", err)
+	}
+	return p
+}
+
+func TestLoadAppliesDefaults(t *testing.T) {
+	p := writeTemp(t, `{
+	  "database": {"dsn": "postgres://x"},
+	  "mail": {"bot_from": "bot@exemple.com"},
+	  "managed_domains": ["exemple.com"]
+	}`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Alias.Length != 8 {
+		t.Errorf("default length = %d, want 8", c.Alias.Length)
+	}
+	if c.Alias.MaxAttempts != 5 {
+		t.Errorf("default max_attempts = %d, want 5", c.Alias.MaxAttempts)
+	}
+	if c.Alias.Charset != defaultCharset {
+		t.Errorf("default charset = %q, want %q", c.Alias.Charset, defaultCharset)
+	}
+}
+
+func TestLoadParsesRateLimits(t *testing.T) {
+	p := writeTemp(t, `{
+	  "database": {"dsn": "postgres://x"},
+	  "mail": {"bot_from": "bot@exemple.com"},
+	  "managed_domains": ["exemple.com"],
+	  "rate_limits": {
+	    "per_sender": {"hour": 3, "day": 10, "year": 300, "total": 500},
+	    "global": {"hour": 10, "day": 50, "year": 2000, "total": 5000}
+	  }
+	}`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.RateLimits.PerSender.Hour != 3 || c.RateLimits.PerSender.Total != 500 {
+		t.Errorf("per_sender = %+v", c.RateLimits.PerSender)
+	}
+	if c.RateLimits.Global.Day != 50 || c.RateLimits.Global.Total != 5000 {
+		t.Errorf("global = %+v", c.RateLimits.Global)
+	}
+}
+
+func TestValidateRejectsMissingFields(t *testing.T) {
+	cases := map[string]string{
+		"no dsn":     `{"mail": {"bot_from": "b@x"}, "managed_domains": ["x"]}`,
+		"no botfrom": `{"database": {"dsn": "d"}, "managed_domains": ["x"]}`,
+		"no domains": `{"database": {"dsn": "d"}, "mail": {"bot_from": "b@x"}}`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(writeTemp(t, content)); err == nil {
+				t.Error("expected validation error, got nil")
+			}
+		})
+	}
+}
+
+func TestManagesDomain(t *testing.T) {
+	c := &Config{ManagedDomains: []string{"Exemple.com", " autre.fr "}}
+	cases := map[string]bool{
+		"exemple.com": true,
+		"EXEMPLE.COM": true,
+		"autre.fr":    true,
+		"inconnu.com": false,
+		"":            false,
+	}
+	for domain, want := range cases {
+		if got := c.ManagesDomain(domain); got != want {
+			t.Errorf("ManagesDomain(%q) = %v, want %v", domain, got, want)
+		}
+	}
+}

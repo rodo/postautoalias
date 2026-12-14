@@ -1,0 +1,12 @@
+# Binaries
+/bin/
+/postautoalias
+*.exe
+
+# Local configuration (never commit secrets / DSN)
+/config.json
+*.env
+
+# Go
+*.test
+*.out

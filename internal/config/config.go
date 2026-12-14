@@ -1,0 +1,102 @@
+// Package config loads and validates the bot configuration.
+// JSON (stdlib) is used on purpose to keep the only external dependency the
+// PostgreSQL driver.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/rquiedeville/postautoalias/internal/ratelimit"
+)
+
+const defaultCharset = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// Config is the full bot configuration.
+type Config struct {
+	Database struct {
+		DSN string `json:"dsn"`
+	} `json:"database"`
+	Alias struct {
+		Length      int    `json:"length"`
+		Charset     string `json:"charset"`
+		MaxAttempts int    `json:"max_attempts"`
+	} `json:"alias"`
+	Mail struct {
+		BotFrom             string `json:"bot_from"`
+		ConfirmationSubject string `json:"confirmation_subject"`
+	} `json:"mail"`
+	ManagedDomains     []string `json:"managed_domains"`
+	NotifyUnauthorized bool     `json:"notify_unauthorized"`
+	NotifyRateLimited  bool     `json:"notify_rate_limited"`
+	RateLimits         struct {
+		PerSender ratelimit.Limits `json:"per_sender"`
+		Global    ratelimit.Limits `json:"global"`
+	} `json:"rate_limits"`
+}
+
+// Load reads, parses, defaults and validates the config file at path.
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	var c Config
+	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, fmt.Errorf("config: parse %s: %w", path, err)
+	}
+	c.applyDefaults()
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (c *Config) applyDefaults() {
+	if c.Alias.Length == 0 {
+		c.Alias.Length = 8
+	}
+	if c.Alias.Charset == "" {
+		c.Alias.Charset = defaultCharset
+	}
+	if c.Alias.MaxAttempts == 0 {
+		c.Alias.MaxAttempts = 5
+	}
+	if c.Mail.ConfirmationSubject == "" {
+		c.Mail.ConfirmationSubject = "Votre nouvel alias : {alias}"
+	}
+}
+
+// Validate checks that the required fields are present and coherent.
+func (c *Config) Validate() error {
+	switch {
+	case c.Database.DSN == "":
+		return errors.New("config: database.dsn is required")
+	case c.Mail.BotFrom == "":
+		return errors.New("config: mail.bot_from is required")
+	case len(c.ManagedDomains) == 0:
+		return errors.New("config: managed_domains must not be empty")
+	case len(c.Alias.Charset) < 2:
+		return errors.New("config: alias.charset must contain at least 2 characters")
+	case c.Alias.Length <= 0:
+		return errors.New("config: alias.length must be > 0")
+	}
+	return nil
+}
+
+// ManagesDomain reports whether domain is served by this instance.
+func (c *Config) ManagesDomain(domain string) bool {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if domain == "" {
+		return false
+	}
+	for _, d := range c.ManagedDomains {
+		if strings.ToLower(strings.TrimSpace(d)) == domain {
+			return true
+		}
+	}
+	return false
+}

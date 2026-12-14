@@ -1,0 +1,74 @@
+# postautoalias
+
+Bot Postfix de création automatique d'alias. Un expéditeur **authentifié (SASL)** et
+**autorisé** envoie un mail à une adresse déclencheuse ; le bot crée un alias aléatoire
+unique qui redirige vers l'adresse de l'expéditeur, l'enregistre en PostgreSQL, et
+renvoie l'alias par mail de confirmation.
+
+Spécifications complètes : [`SPECIFICATIONS.md`](SPECIFICATIONS.md).
+
+## Principes
+
+- **Go**, binaire statique, une seule dépendance externe (le driver PostgreSQL `pgx`).
+- **Requêtes SQL paramétrées uniquement** — aucune donnée du mail n'est concaténée.
+- Identité de confiance = **utilisateur SASL**, jamais l'en-tête `From` (anti-usurpation).
+- **Limites anti-abus / anti-DDoS** par expéditeur et globales (heure/jour/an/total),
+  appliquées de façon atomique (verrou consultatif + comptage + insertion en une
+  transaction).
+
+## Arborescence
+
+```
+cmd/postautoalias/      point d'entrée (invoqué par le transport pipe Postfix)
+internal/
+  alias/                génération CSPRNG de l'alias
+  config/               chargement/validation de la config JSON
+  core/                 types et erreurs partagés (aucune dépendance)
+  exitcode/             codes sysexits.h (bounce vs retry)
+  handler/              orchestration (testable via interfaces)
+  mailer/               envoi via sendmail local
+  mailmsg/              parsing du mail + construction de la confirmation
+  store/                couche PostgreSQL (pgx) — seule à importer le driver
+migrations/             schéma SQL
+```
+
+## Démarrage
+
+```bash
+# dépendances + build
+go mod download
+make build
+
+# base de données
+createdb postautoalias
+psql "postgres:///postautoalias" -f migrations/0001_init.sql
+
+# autoriser un expéditeur
+psql "postgres:///postautoalias" \
+  -c "INSERT INTO allowed_senders (address) VALUES ('jean@exemple.com');"
+
+# configuration
+cp config.example.json /etc/postautoalias/config.json   # puis éditer
+```
+
+Le bot lit sa config depuis `POSTAUTOALIAS_CONFIG` (défaut :
+`/etc/postautoalias/config.json`).
+
+## Tests
+
+```bash
+make test          # go test -race ./...
+```
+
+Les tests unitaires couvrent la génération d'alias, la logique de rate limiting, le
+chargement de config, le parsing/rendu des mails et l'orchestration du handler (via des
+fakes, sans base ni serveur mail). Ils tournent en CI (GitHub Actions, `.github/workflows/ci.yml`).
+
+## Intégration Postfix
+
+Voir `SPECIFICATIONS.md` §5. En résumé :
+
+- `virtual_alias_maps = pgsql:/etc/postfix/pgsql-aliases.cf` (lecture des alias) ;
+- un transport `pipe` dans `master.cf` qui invoque `bin/postautoalias` avec
+  `${nexthop} ${sender} ${recipient} ${domain} ${sasl_username}` ;
+- routage de l'adresse déclencheuse vers ce transport.
