@@ -14,6 +14,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,7 +25,7 @@ import (
 	"github.com/rodo/postautoalias/internal/core"
 )
 
-const migrationPath = "../../migrations/0001_init.sql"
+const migrationsGlob = "../../migrations/*.sql"
 
 func newTestStore(t *testing.T, mutate func(*config.Config)) (*Store, *pgxpool.Pool) {
 	t.Helper()
@@ -37,14 +40,23 @@ func newTestStore(t *testing.T, mutate func(*config.Config)) (*Store, *pgxpool.P
 	}
 	t.Cleanup(pool.Close)
 
-	sql, err := os.ReadFile(migrationPath)
+	// Apply every migration in filename order. All are idempotent, so the
+	// harness can re-run them on a persistent database between tests.
+	files, err := filepath.Glob(migrationsGlob)
 	if err != nil {
-		t.Fatalf("read migration: %v", err)
+		t.Fatalf("glob migrations: %v", err)
 	}
-	// pgx uses the simple protocol when no args are passed, allowing the
-	// multi-statement migration to run in one call.
-	if _, err := pool.Exec(ctx, string(sql)); err != nil {
-		t.Fatalf("apply migration: %v", err)
+	sort.Strings(files)
+	for _, f := range files {
+		sql, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read migration %s: %v", f, err)
+		}
+		// pgx uses the simple protocol when no args are passed, allowing the
+		// multi-statement migration to run in one call.
+		if _, err := pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("apply migration %s: %v", f, err)
+		}
 	}
 	if _, err := pool.Exec(ctx, `TRUNCATE aliases, allowed_senders, audit_log RESTART IDENTITY`); err != nil {
 		t.Fatalf("truncate: %v", err)
@@ -252,5 +264,29 @@ func TestIntegrationLogAudit(t *testing.T) {
 	}
 	if outcome != string(core.OutcomeCreated) || alias != "a1b2c3d4@exemple.com" {
 		t.Errorf("audit row = outcome %q / alias %q", outcome, alias)
+	}
+}
+
+// TestIntegrationFromHeaderBounded verifies the 0002 CHECK backstop: the
+// database refuses an over-long from_header even if application-level clamping
+// were bypassed (CWE-770).
+func TestIntegrationFromHeaderBounded(t *testing.T) {
+	_, pool := newTestStore(t, nil)
+	ctx := context.Background()
+
+	oversized := strings.Repeat("a", 257)
+	_, err := pool.Exec(ctx,
+		`INSERT INTO audit_log (from_header, outcome) VALUES ($1, $2)`,
+		oversized, string(core.OutcomeRejectedUnauth))
+	if err == nil {
+		t.Fatal("oversized from_header was accepted; CHECK constraint missing")
+	}
+
+	// A value at the cap must still be accepted.
+	atCap := strings.Repeat("a", 256)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO audit_log (from_header, outcome) VALUES ($1, $2)`,
+		atCap, string(core.OutcomeRejectedUnauth)); err != nil {
+		t.Fatalf("value at the cap was rejected: %v", err)
 	}
 }
