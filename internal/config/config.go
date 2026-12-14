@@ -15,6 +15,15 @@ import (
 
 const defaultCharset = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+// Default anti-abuse limits applied when a rate-limit scope is omitted. They
+// match the documented defaults (INSTALLATION.md §5). Leaving the section out
+// must not silently disable the limits; to intentionally run a scope unlimited,
+// set each of its windows to a negative value.
+var (
+	defaultPerSenderLimits = ratelimit.Limits{Hour: 3, Day: 10, Year: 300, Total: 500}
+	defaultGlobalLimits    = ratelimit.Limits{Hour: 10, Day: 50, Year: 2000, Total: 5000}
+)
+
 // Config is the full bot configuration.
 type Config struct {
 	Database struct {
@@ -67,6 +76,15 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Mail.ConfirmationSubject == "" {
 		c.Mail.ConfirmationSubject = "Votre nouvel alias : {alias}"
+	}
+	// An omitted scope is all-zero, which the limiter reads as "unlimited".
+	// Fill it with the documented defaults so the anti-abuse limits are on by
+	// default. A partially-specified scope is left untouched.
+	if c.RateLimits.PerSender == (ratelimit.Limits{}) {
+		c.RateLimits.PerSender = defaultPerSenderLimits
+	}
+	if c.RateLimits.Global == (ratelimit.Limits{}) {
+		c.RateLimits.Global = defaultGlobalLimits
 	}
 }
 

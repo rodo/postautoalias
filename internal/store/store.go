@@ -21,6 +21,11 @@ import (
 // uniqueViolation is the PostgreSQL SQLSTATE for a unique constraint violation.
 const uniqueViolation = "23505"
 
+// globalRateLockKey keys the advisory lock that serializes the global-quota
+// check across senders. It is an arbitrary constant chosen above 2^31 so it can
+// never collide with an int4 hashtext() value used for the per-sender locks.
+const globalRateLockKey int64 = 0x706175746F616C // "pautoal"
+
 // Store wraps a connection pool and the configuration.
 type Store struct {
 	pool *pgxpool.Pool
@@ -59,15 +64,29 @@ func (s *Store) LogAudit(ctx context.Context, e core.AuditEntry) error {
 }
 
 // CreateAlias enforces the rate limits and inserts a new alias inside a single
-// transaction. A per-sender advisory lock serializes concurrent creations so
-// the limits cannot be bypassed by racing requests. On a unique-constraint
-// collision the local-part is regenerated up to MaxAttempts times.
+// transaction. Advisory locks serialize concurrent creations so the limits
+// cannot be bypassed by racing requests: a per-sender lock guards the per-sender
+// quota, and a constant-key lock guards the instance-wide global quota whenever
+// one is configured. On a unique-constraint collision the local-part is
+// regenerated up to MaxAttempts times.
 func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain string) (string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", fmt.Errorf("store: begin: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit
+
+	// When a global limit is configured, serialize every creation on a single
+	// constant-key lock: the global usage read below is instance-wide, so a
+	// per-sender lock alone would let concurrent distinct senders all observe
+	// the same remaining global quota and overrun it. This lock is taken first
+	// to keep a total lock ordering (global before per-sender), which rules out
+	// deadlocks between the two.
+	if s.cfg.RateLimits.Global.Active() {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, globalRateLockKey); err != nil {
+			return "", fmt.Errorf("store: global lock: %w", err)
+		}
+	}
 
 	// Serialize concurrent creations for this sender.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, createdBy); err != nil {
