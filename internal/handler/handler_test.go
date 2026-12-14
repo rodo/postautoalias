@@ -111,6 +111,34 @@ func TestHandleUnauthenticated(t *testing.T) {
 	}
 }
 
+func TestHandleMalformedIdentityIsSilentlyDiscarded(t *testing.T) {
+	store := &fakeStore{allowed: true, createFn: okCreate("")}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+	var logbuf bytes.Buffer
+	h.logw = &logbuf
+
+	// A control byte in the SASL identity would be smuggled into the To: header
+	// and the sendmail argv. It must never reach the store or the mailer.
+	in := input("jean@exemple.com\r\nBcc: victim@elsewhere.com", "exemple.com", "new")
+	in.ClientAddr = "203.0.113.9"
+	code := h.Handle(context.Background(), in)
+
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d (silent discard, no bounce)", code, exitcode.OK)
+	}
+	if mailer.sent != 0 {
+		t.Errorf("no mail for a malformed identity, sent = %d", mailer.sent)
+	}
+	if store.lastOutcome() != core.OutcomeError {
+		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeError)
+	}
+	if got := logbuf.String(); !strings.Contains(got, "rejected malformed sender identity") ||
+		!strings.Contains(got, "client=203.0.113.9") || strings.Contains(got, "\n\r") {
+		t.Errorf("missing/injectable log line: %q", got)
+	}
+}
+
 func TestHandleUnmanagedDomain(t *testing.T) {
 	store := &fakeStore{allowed: true, createFn: okCreate("")}
 	mailer := &fakeMailer{}

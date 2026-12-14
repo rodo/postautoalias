@@ -44,3 +44,19 @@ var (
 	// ErrExhausted is returned when alias generation kept colliding.
 	ErrExhausted = errors.New("alias generation attempts exhausted")
 )
+
+// ContainsControl reports whether s holds an ASCII control byte (0x00–0x1F or
+// 0x7F), which includes CR and LF. Such a byte in the trusted SASL identity
+// would allow mail-header injection when the identity is written into a To:
+// header (CWE-93), or argument smuggling into the sendmail command (CWE-88).
+// A well-formed address never contains one. The scan is byte-wise on purpose:
+// every byte of a valid multi-byte UTF-8 rune is >= 0x80, so no control byte
+// can hide inside one.
+func ContainsControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}

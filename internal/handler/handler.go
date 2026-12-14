@@ -100,6 +100,18 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		return exitcode.OK
 	}
 
+	// 1b. The identity must be free of control bytes. It is written verbatim
+	// into the To: header and passed as a sendmail recipient, so a CR/LF would
+	// enable mail-header injection (CWE-93) and a control byte argument
+	// smuggling (CWE-88). A real SASL identity never carries one. Silent discard
+	// (no bounce) like the unauthenticated path, but logged for operators; %q
+	// escapes the control bytes so the log line itself is not injectable.
+	if core.ContainsControl(user) {
+		h.logf("rejected malformed sender identity: client=%s sasl=%q", client, user)
+		h.audit(ctx, core.AuditEntry{FromHeader: fromHeader, Outcome: core.OutcomeError, Detail: "control byte in SASL identity"})
+		return exitcode.OK
+	}
+
 	// 2. Domain must be served by this instance.
 	domain := strings.ToLower(strings.TrimSpace(in.Domain))
 	if domain == "" {
