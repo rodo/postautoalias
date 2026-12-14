@@ -20,6 +20,13 @@ type Limits struct {
 	Total int `json:"total"`
 }
 
+// Active reports whether at least one window is actually bounded. When no
+// window is bounded the limits enforce nothing, so callers can skip the
+// machinery that would otherwise be needed to enforce them.
+func (l Limits) Active() bool {
+	return l.Hour > 0 || l.Day > 0 || l.Year > 0 || l.Total > 0
+}
+
 // Usage groups the per-sender and global counts for a single decision.
 type Usage struct {
 	PerSender Counts

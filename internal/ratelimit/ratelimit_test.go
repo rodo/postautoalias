@@ -63,6 +63,26 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestLimitsActive(t *testing.T) {
+	cases := map[string]struct {
+		l    Limits
+		want bool
+	}{
+		"empty":       {Limits{}, false},
+		"zero fields": {Limits{0, 0, 0, 0}, false},
+		"negative":    {Limits{Hour: -1}, false},
+		"hour set":    {Limits{Hour: 1}, true},
+		"total set":   {Limits{Total: 5000}, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.l.Active(); got != tc.want {
+				t.Errorf("Active() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckZeroLimitMeansUnlimited(t *testing.T) {
 	// All per-sender limits disabled; a huge count must still be allowed.
 	policy := Policy{PerSender: Limits{}, Global: Limits{}}

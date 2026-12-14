@@ -59,6 +59,48 @@ func TestLoadParsesRateLimits(t *testing.T) {
 	}
 }
 
+func TestLoadDefaultsRateLimitsWhenOmitted(t *testing.T) {
+	// A config without a rate_limits block must not run unlimited: the
+	// documented defaults are applied so the anti-abuse limits stay on.
+	p := writeTemp(t, `{
+	  "database": {"dsn": "postgres://x"},
+	  "mail": {"bot_from": "bot@exemple.com"},
+	  "managed_domains": ["exemple.com"]
+	}`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.RateLimits.PerSender != defaultPerSenderLimits {
+		t.Errorf("per_sender = %+v, want %+v", c.RateLimits.PerSender, defaultPerSenderLimits)
+	}
+	if c.RateLimits.Global != defaultGlobalLimits {
+		t.Errorf("global = %+v, want %+v", c.RateLimits.Global, defaultGlobalLimits)
+	}
+}
+
+func TestLoadKeepsPartialRateLimits(t *testing.T) {
+	// A scope with at least one window set is a deliberate choice and must be
+	// left untouched (no defaults merged in).
+	p := writeTemp(t, `{
+	  "database": {"dsn": "postgres://x"},
+	  "mail": {"bot_from": "bot@exemple.com"},
+	  "managed_domains": ["exemple.com"],
+	  "rate_limits": {"per_sender": {"hour": 1}}
+	}`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.RateLimits.PerSender.Hour != 1 || c.RateLimits.PerSender.Day != 0 {
+		t.Errorf("per_sender = %+v, want only hour=1", c.RateLimits.PerSender)
+	}
+	// The omitted global scope still gets its defaults.
+	if c.RateLimits.Global != defaultGlobalLimits {
+		t.Errorf("global = %+v, want %+v", c.RateLimits.Global, defaultGlobalLimits)
+	}
+}
+
 func TestValidateRejectsMissingFields(t *testing.T) {
 	cases := map[string]string{
 		"no dsn":     `{"mail": {"bot_from": "b@x"}, "managed_domains": ["x"]}`,
