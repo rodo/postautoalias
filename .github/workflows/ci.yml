@@ -43,7 +43,11 @@ jobs:
       - name: Vulnerability scan
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./...
+          # Binary mode scans the compiled program. It avoids govulncheck's
+          # source-mode loader, which fails with newer Go toolchains until
+          # golang.org/x/tools catches up ("internal error: ... without types").
+          go build -o /tmp/postautoalias ./cmd/postautoalias
+          govulncheck -mode=binary /tmp/postautoalias
 
   integration:
     runs-on: ubuntu-latest
