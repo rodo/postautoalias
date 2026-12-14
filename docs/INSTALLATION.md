@@ -29,7 +29,29 @@ sudo apt-get install postfix-pgsql    # Debian/Ubuntu
 
 ---
 
-## 2. Compiler le binaire
+## 2. Récupérer le binaire
+
+Deux options.
+
+### Option A — binaire pré-compilé (recommandé)
+
+Chaque tag `vX.Y.Z` publie des binaires **statiques** construits en CI avec un Go
+récent et supporté (donc sans les vulnérabilités stdlib qu'un Go local trop ancien
+embarquerait). Téléchargez l'archive correspondant à votre architecture depuis la page
+[Releases](https://github.com/rodo/postautoalias/releases) :
+
+```bash
+VERSION=v1.0.0
+curl -sSL -o postautoalias \
+  "https://github.com/rodo/postautoalias/releases/download/${VERSION}/postautoalias_${VERSION}_linux_amd64"
+# vérifier l'intégrité
+curl -sSL -o checksums.txt \
+  "https://github.com/rodo/postautoalias/releases/download/${VERSION}/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt
+chmod +x postautoalias && ./postautoalias --version
+```
+
+### Option B — compiler soi-même
 
 ```bash
 git clone https://github.com/rodo/postautoalias.git
