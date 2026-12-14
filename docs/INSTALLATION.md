@@ -17,8 +17,10 @@ Dans tout ce guide, le domaine d'exemple est `exemple.com` : remplacez-le par le
   alias (ici `exemple.com`), avec le **support SASL sur le port submission (587)** :
   les expéditeurs doivent s'authentifier pour créer un alias.
 - **PostgreSQL** ≥ 12, accessible depuis le serveur mail (local de préférence).
-- **Go** ≥ 1.22 pour compiler (sur la machine de build ; le binaire produit est statique
-  et n'a besoin d'aucune dépendance à l'exécution).
+- **Go** ≥ 1.26 pour compiler (sur la machine de build ; le binaire produit est statique
+  et n'a besoin d'aucune dépendance à l'exécution). Utilisez une version **supportée**
+  (1.26 ou 1.27) : les versions antérieures ne reçoivent plus de correctifs de sécurité
+  et embarqueraient une stdlib vulnérable dans le binaire.
 - Le module Postfix `pgsql` (paquet `postfix-pgsql` sur Debian/Ubuntu).
 
 ```bash
