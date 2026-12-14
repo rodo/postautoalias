@@ -64,7 +64,7 @@ Vérifiez :
 
 ```bash
 file bin/postautoalias            # ... statically linked
-./bin/postautoalias --version     # postautoalias <version> (commit ..., built ...)
+./bin/postautoalias --version     # postautoalias <version> (commit ..., built ..., go1.27.5)
 ```
 
 > La version est injectée au build (`git describe`). `make build VERSION=1.2.3`
@@ -331,7 +331,50 @@ submission inet n - y - - smtpd
 
 C'est ce qui garantit que `${sasl_username}` est renseigné quand le mail arrive au bot.
 
-### 7.5 Recharger Postfix
+### 7.5 Bloquer le déclencheur en clair (anti-backscatter)
+
+`transport_maps` route l'adresse déclencheuse **globalement** : elle s'applique aussi au
+service **SMTP public (port 25)**, où l'authentification n'a pas lieu. Sans garde-fou, un
+client non authentifié peut écrire à `alias@exemple.com` avec une enveloppe **falsifiée**
+(`MAIL FROM`). Postfix **accepte et met en file** le message *avant* de le passer au bot ;
+le bot le jette, mais à ce stade un rejet non nul ferait émettre à Postfix un **bounce vers
+l'adresse falsifiée** — du *backscatter* envoyé à des tiers (CWE-406).
+
+Deux protections, complémentaires :
+
+1. **Le bot** jette silencieusement (exit `0`, aucun bounce) tout message sans
+   `${sasl_username}` : il ne peut donc jamais amplifier de mail vers un tiers. C'est le
+   filet de sécurité interne, mais il laisse Postfix mettre le message en file inutilement.
+
+2. **Postfix** doit refuser le déclencheur dès l'étape `RCPT` pour les clients non
+   authentifiés, pour que rien ne soit mis en file. Ajoutez une map de rejet, consultée
+   **après** `permit_sasl_authenticated` dans les restrictions destinataires globales :
+
+```bash
+echo 'alias@exemple.com   REJECT trigger accepts authenticated submission only' \
+  | sudo tee /etc/postfix/postautoalias_reject_unauth
+sudo postmap /etc/postfix/postautoalias_reject_unauth
+```
+
+```ini
+# main.cf — l'ordre compte : permit_sasl_authenticated court-circuite AVANT le rejet
+smtpd_recipient_restrictions =
+    permit_mynetworks
+    permit_sasl_authenticated
+    check_recipient_access hash:/etc/postfix/postautoalias_reject_unauth
+    reject_unauth_destination
+```
+
+> Un expéditeur authentifié (submission) est accepté par `permit_sasl_authenticated` avant
+> d'atteindre la map. Sur le port 25, soit l'auth n'est pas offerte, soit le client ne
+> s'authentifie pas : il tombe sur le `REJECT`, et le déclencheur n'est joignable que par
+> submission authentifié. Vérifiez :
+>
+> ```bash
+> postmap -q alias@exemple.com hash:/etc/postfix/postautoalias_reject_unauth   # -> REJECT ...
+> ```
+
+### 7.6 Recharger Postfix
 
 ```bash
 sudo postfix check && sudo systemctl reload postfix

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"time"
 
@@ -60,7 +61,8 @@ func versionString() string {
 			}
 		}
 	}
-	return fmt.Sprintf("postautoalias %s (commit %s, built %s)", version, c, date)
+	// runtime.Version() is the Go toolchain that actually compiled this binary.
+	return fmt.Sprintf("postautoalias %s (commit %s, built %s, %s)", version, c, date, runtime.Version())
 }
 
 func run() int {
