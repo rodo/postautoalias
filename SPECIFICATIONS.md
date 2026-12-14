@@ -189,7 +189,7 @@ Routage de l'adresse déclencheuse vers ce transport (transport map ou
 
 | Cas | Comportement |
 |---|---|
-| Mail non authentifié (pas de SASL) | Rejet. Aucun alias créé. Log `rejected_unauthenticated`. Pas de fuite d'info. |
+| Mail non authentifié (pas de SASL) | Jeté **silencieusement** (exit `OK`, aucun bounce). Aucun alias créé. Log `rejected_unauthenticated`. L'enveloppe pouvant être falsifiée, un rejet non nul ferait émettre un bounce vers un tiers (*backscatter*, CWE-406). Postfix doit aussi refuser le déclencheur au `RCPT` pour les clients non authentifiés (cf. INSTALLATION §7.5). |
 | Authentifié mais absent de `allowed_senders` (ou `active=false`) | Rejet. Log `rejected_unauthorized`. Optionnel : mail poli « non autorisé ». |
 | Domaine cible non géré par le serveur | Rejet. Log + erreur. |
 | Limite de création atteinte (par expéditeur ou globale) | Rejet, aucune insertion. Log `rate_limited`. Optionnel : mail « limite atteinte ». **Pas** de `EX_TEMPFAIL` (éviter un retry storm qui amplifierait le flood). |
@@ -324,7 +324,8 @@ non-authentifiés / non-autorisés restent **silencieux** (aucune fuite d'info).
 | `destroy` réussi (propriétaire, actif) | ✅ confirmation | `OK` |
 | `destroy` introuvable / pas le vôtre / déjà inactif / adresse invalide | ✅ **erreur explicite** | `OK` |
 | commande inconnue / absente / malformée | ✅ **aide** | `OK` |
-| non authentifié / non autorisé | ❌ silencieux | `NoPerm` |
+| non authentifié (SASL absent) | ❌ silencieux | `OK` (jeté, pas de bounce — anti-backscatter) |
+| authentifié mais non autorisé | ❌ silencieux | `NoPerm` |
 | erreur DB / envoi | ❌ (log) | `TempFail` |
 
 Propriété d'autorisation de `destroy` : **propriétaire uniquement**
