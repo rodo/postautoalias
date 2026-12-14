@@ -1,27 +1,29 @@
 # Installation
 
-Guide d'installation de **postautoalias** sur un serveur Postfix + PostgreSQL.
+Installation guide for **postautoalias** on a Postfix + PostgreSQL server.
 
-Le bot n'est **pas un service** : il n'y a pas de processus permanent. Postfix l'exécute
-à la demande, une fois par mail reçu sur l'adresse déclencheuse, via un transport
-`pipe`. Il lit le message sur son entrée standard, crée l'alias, puis se termine avec un
-code de sortie `sysexits.h` qui indique à Postfix quoi faire (livrer / rejeter / réessayer).
+> 🇫🇷 Une version française de ce guide est disponible : [`INSTALLATION_fr.md`](INSTALLATION_fr.md).
 
-Dans tout ce guide, le domaine d'exemple est `exemple.com` : remplacez-le par le vôtre.
+The bot is **not a service**: there is no long-running process. Postfix executes it
+on demand, once per mail received on the trigger address, via a `pipe` transport. It
+reads the message from its standard input, creates the alias, then exits with a
+`sysexits.h` exit code that tells Postfix what to do (deliver / reject / retry).
+
+Throughout this guide the example domain is `example.com`: replace it with your own.
 
 ---
 
-## 1. Prérequis
+## 1. Prerequisites
 
-- Un serveur **Postfix** déjà fonctionnel, **autoritaire** pour le(s) domaine(s) des
-  alias (ici `exemple.com`), avec le **support SASL sur le port submission (587)** :
-  les expéditeurs doivent s'authentifier pour créer un alias.
-- **PostgreSQL** ≥ 12, accessible depuis le serveur mail (local de préférence).
-- **Go** ≥ 1.26 pour compiler (sur la machine de build ; le binaire produit est statique
-  et n'a besoin d'aucune dépendance à l'exécution). Utilisez une version **supportée**
-  (1.26 ou 1.27) : les versions antérieures ne reçoivent plus de correctifs de sécurité
-  et embarqueraient une stdlib vulnérable dans le binaire.
-- Le module Postfix `pgsql` (paquet `postfix-pgsql` sur Debian/Ubuntu).
+- An already-working **Postfix** server, **authoritative** for the alias domain(s)
+  (here `example.com`), with **SASL support on the submission port (587)**: senders
+  must authenticate to create an alias.
+- **PostgreSQL** ≥ 12, reachable from the mail server (preferably local).
+- **Go** ≥ 1.26 to compile (on the build machine; the resulting binary is static and
+  needs no runtime dependency). Use a **supported** version (1.26 or 1.27): older
+  versions no longer receive security fixes and would embed a vulnerable stdlib into
+  the binary.
+- The Postfix `pgsql` module (`postfix-pgsql` package on Debian/Ubuntu).
 
 ```bash
 sudo apt-get install postfix-pgsql    # Debian/Ubuntu
@@ -29,81 +31,81 @@ sudo apt-get install postfix-pgsql    # Debian/Ubuntu
 
 ---
 
-## 2. Récupérer le binaire
+## 2. Get the binary
 
-Deux options.
+Two options.
 
-### Option A — binaire pré-compilé (recommandé)
+### Option A — pre-built binary (recommended)
 
-Chaque tag `vX.Y.Z` publie des binaires **statiques** construits en CI avec un Go
-récent et supporté (donc sans les vulnérabilités stdlib qu'un Go local trop ancien
-embarquerait). Téléchargez l'archive correspondant à votre architecture depuis la page
-[Releases](https://github.com/rodo/postautoalias/releases) :
+Every `vX.Y.Z` tag publishes **static** binaries built in CI with a recent, supported
+Go (hence without the stdlib vulnerabilities an overly old local Go would embed).
+Download the archive matching your architecture from the
+[Releases](https://github.com/rodo/postautoalias/releases) page:
 
 ```bash
 VERSION=v1.0.0
 curl -sSL -o postautoalias \
   "https://github.com/rodo/postautoalias/releases/download/${VERSION}/postautoalias_${VERSION}_linux_amd64"
-# vérifier l'intégrité
+# verify integrity
 curl -sSL -o checksums.txt \
   "https://github.com/rodo/postautoalias/releases/download/${VERSION}/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt
 chmod +x postautoalias && ./postautoalias --version
 ```
 
-### Option B — compiler soi-même
+### Option B — build it yourself
 
 ```bash
 git clone https://github.com/rodo/postautoalias.git
 cd postautoalias
 go mod download
-make build            # produit bin/postautoalias (statique, CGO désactivé)
+make build            # produces bin/postautoalias (static, CGO disabled)
 ```
 
-Vérifiez :
+Verify:
 
 ```bash
 file bin/postautoalias            # ... statically linked
 ./bin/postautoalias --version     # postautoalias <version> (commit ..., built ..., go1.27.5)
 ```
 
-> La version est injectée au build (`git describe`). `make build VERSION=1.2.3`
-> permet de la forcer. Pratique pour tracer ce qui est déployé :
+> The version is injected at build time (`git describe`). `make build VERSION=1.2.3`
+> lets you force it. Handy to trace what is deployed:
 > `/opt/postautoalias/bin/postautoalias --version`.
 
 ---
 
-## 3. Base de données PostgreSQL
+## 3. PostgreSQL database
 
-### 3.1 Rôles et base
+### 3.1 Roles and database
 
-On sépare deux identités (moindre privilège) :
+We separate two identities (least privilege):
 
-- `postautoalias` — utilisée par le **bot** (lecture + insertion) ;
-- `postfix_lookup` — utilisée par **Postfix** pour résoudre les alias (lecture seule).
+- `postautoalias` — used by the **bot** (read + insert);
+- `postfix_lookup` — used by **Postfix** to resolve aliases (read-only).
 
 ```bash
 sudo -u postgres psql <<'SQL'
-CREATE ROLE postautoalias  LOGIN PASSWORD 'CHANGEZ_MOI_BOT';
-CREATE ROLE postfix_lookup LOGIN PASSWORD 'CHANGEZ_MOI_LOOKUP';
+CREATE ROLE postautoalias  LOGIN PASSWORD 'CHANGE_ME_BOT';
+CREATE ROLE postfix_lookup LOGIN PASSWORD 'CHANGE_ME_LOOKUP';
 CREATE DATABASE postautoalias OWNER postautoalias;
 GRANT CONNECT ON DATABASE postautoalias TO postfix_lookup;
 SQL
 ```
 
-### 3.2 Schéma
+### 3.2 Schema
 
-La migration crée les tables et index. On l'applique en tant que **propriétaire** de la
-base (`postautoalias`) :
+The migration creates the tables and indexes. Apply it as the **owner** of the
+database (`postautoalias`):
 
 ```bash
-psql "postgres://postautoalias:CHANGEZ_MOI_BOT@127.0.0.1/postautoalias" \
+psql "postgres://postautoalias:CHANGE_ME_BOT@127.0.0.1/postautoalias" \
      -f migrations/0001_init.sql
 ```
 
-### 3.3 Droits de lecture pour Postfix
+### 3.3 Read grants for Postfix
 
-Postfix n'a besoin que de **lire** la table `aliases` :
+Postfix only needs to **read** the `aliases` table:
 
 ```bash
 sudo -u postgres psql -d postautoalias <<'SQL'
@@ -112,30 +114,30 @@ GRANT SELECT ON aliases             TO postfix_lookup;
 SQL
 ```
 
-> Le rôle `postautoalias` est propriétaire des tables : il a déjà tous les droits
-> nécessaires (SELECT sur `aliases`/`allowed_senders`, INSERT sur `aliases`/`audit_log`,
-> et UPDATE sur `aliases` pour la commande `destroy` qui passe `active = FALSE`).
-> Le bot n'exécute aucun DELETE.
+> The `postautoalias` role owns the tables: it already has all required privileges
+> (SELECT on `aliases`/`allowed_senders`, INSERT on `aliases`/`audit_log`, and UPDATE
+> on `aliases` for the `destroy` command, which sets `active = FALSE`). The bot runs
+> no DELETE.
 
 ---
 
-## 4. Déployer le binaire et créer l'utilisateur système
+## 4. Deploy the binary and create the system user
 
 ```bash
-# utilisateur système dédié, sans shell ni home de connexion
+# dedicated system user, no shell, no login home
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin postautoalias
 
-# binaire
+# binary
 sudo install -D -o root -g root -m 0755 bin/postautoalias /opt/postautoalias/bin/postautoalias
 ```
 
 ---
 
-## 5. Configuration du bot
+## 5. Bot configuration
 
-Le bot lit sa configuration dans **`/etc/postautoalias/config.json`** (chemin par
-défaut). Le transport `pipe` de Postfix ne permet pas de passer de variable
-d'environnement simplement : conservez ce chemin par défaut.
+The bot reads its configuration from **`/etc/postautoalias/config.json`** (default
+path). The Postfix `pipe` transport does not make it easy to pass an environment
+variable: keep this default path.
 
 ```bash
 sudo install -d -o root -g postautoalias -m 0750 /etc/postautoalias
@@ -143,17 +145,17 @@ sudo install -o root -g postautoalias -m 0640 config.example.json /etc/postautoa
 sudo nano /etc/postautoalias/config.json
 ```
 
-Exemple :
+Example:
 
 ```json
 {
-  "database": { "dsn": "postgres://postautoalias:CHANGEZ_MOI_BOT@127.0.0.1/postautoalias?sslmode=disable" },
+  "database": { "dsn": "postgres://postautoalias:CHANGE_ME_BOT@127.0.0.1/postautoalias?sslmode=disable" },
   "alias": { "length": 8, "charset": "abcdefghijklmnopqrstuvwxyz0123456789", "max_attempts": 5 },
   "mail": {
-    "bot_from": "alias-bot@exemple.com",
-    "confirmation_subject": "Votre nouvel alias : {alias}"
+    "bot_from": "alias-bot@example.com",
+    "confirmation_subject": "Your new alias: {alias}"
   },
-  "managed_domains": ["exemple.com"],
+  "managed_domains": ["example.com"],
   "notify_unauthorized": false,
   "notify_rate_limited": false,
   "rate_limits": {
@@ -163,43 +165,43 @@ Exemple :
 }
 ```
 
-> Le fichier contient le mot de passe de la base : droits `0640`, groupe
-> `postautoalias`, jamais en lecture pour tout le monde.
+> The file contains the database password: permissions `0640`, group `postautoalias`,
+> never world-readable.
 
 ---
 
-## 6. Autoriser des expéditeurs
+## 6. Authorize senders
 
-Seules les identités **SASL** listées (et actives) dans `allowed_senders` peuvent créer
-des alias.
+Only the **SASL** identities listed (and active) in `allowed_senders` can create
+aliases.
 
 ```bash
-psql "postgres://postautoalias:CHANGEZ_MOI_BOT@127.0.0.1/postautoalias" <<'SQL'
-INSERT INTO allowed_senders (address, note) VALUES ('jean@exemple.com', 'admin');
+psql "postgres://postautoalias:CHANGE_ME_BOT@127.0.0.1/postautoalias" <<'SQL'
+INSERT INTO allowed_senders (address, note) VALUES ('john@example.com', 'admin');
 SQL
 ```
 
-Pour en désactiver un sans le supprimer :
+To disable one without deleting it:
 
 ```sql
-UPDATE allowed_senders SET active = FALSE WHERE address = 'jean@exemple.com';
+UPDATE allowed_senders SET active = FALSE WHERE address = 'john@example.com';
 ```
 
 ---
 
-## 7. Configuration Postfix
+## 7. Postfix configuration
 
-Trois éléments : la **lecture** des alias (map pgsql), le **transport** vers le bot, et
-le **routage** de l'adresse déclencheuse vers ce transport.
+Three parts: **reading** the aliases (pgsql map), the **transport** to the bot, and
+**routing** the trigger address to that transport.
 
-### 7.1 Lecture des alias (`virtual_alias_maps`)
+### 7.1 Reading aliases (`virtual_alias_maps`)
 
-Créez `/etc/postfix/pgsql-aliases.cf` (lu par Postfix, identité lecture seule) :
+Create `/etc/postfix/pgsql-aliases.cf` (read by Postfix, read-only identity):
 
 ```ini
 hosts    = 127.0.0.1
 user     = postfix_lookup
-password = CHANGEZ_MOI_LOOKUP
+password = CHANGE_ME_LOOKUP
 dbname   = postautoalias
 query    = SELECT destination FROM aliases WHERE alias = '%s' AND active = TRUE
 ```
@@ -209,33 +211,32 @@ sudo chown root:postfix /etc/postfix/pgsql-aliases.cf
 sudo chmod 0640 /etc/postfix/pgsql-aliases.cf
 ```
 
-Dans `main.cf` :
+In `main.cf`:
 
 ```ini
 virtual_alias_maps = pgsql:/etc/postfix/pgsql-aliases.cf
 ```
 
-> ⚠️ **Si vous utilisez déjà des alias virtuels** (statiques ou autres), ne **remplacez
-> pas** la valeur existante : Postfix consulte les maps `virtual_alias_maps` dans
-> l'ordre, séparées par des espaces (ou des virgules). **Ajoutez** la map pgsql à la
-> suite des vôtres. Par exemple, si vous aviez :
+> ⚠️ **If you already use virtual aliases** (static or otherwise), do **not** replace
+> the existing value: Postfix consults `virtual_alias_maps` maps in order, separated
+> by spaces (or commas). **Append** the pgsql map after yours. For example, if you had:
 > ```ini
 > virtual_alias_maps = hash:/etc/postfix/virtual
 > ```
-> remplacez par :
+> change it to:
 > ```ini
 > virtual_alias_maps = hash:/etc/postfix/virtual pgsql:/etc/postfix/pgsql-aliases.cf
 > ```
-> Vérifiez la valeur effective avec `postconf virtual_alias_maps`. L'ordre n'a pas
-> d'importance ici : les alias statiques et ceux de postautoalias vivent dans des
-> espaces de noms disjoints (local-parts aléatoires), donc aucune collision.
+> Check the effective value with `postconf virtual_alias_maps`. Order does not matter
+> here: static aliases and those of postautoalias live in disjoint namespaces (random
+> local-parts), so there is no collision.
 
-> `%s` est le placeholder de Postfix ; son client pgsql échappe la valeur recherchée.
-> C'est la seule requête que Postfix exécute lui-même.
+> `%s` is Postfix's placeholder; its pgsql client escapes the looked-up value. This is
+> the only query Postfix runs itself.
 
-### 7.2 Transport vers le bot (`master.cf`)
+### 7.2 Transport to the bot (`master.cf`)
 
-Ajoutez à la fin de `/etc/postfix/master.cf` :
+Append to the end of `/etc/postfix/master.cf`:
 
 ```
 postautoalias unix - n n - - pipe
@@ -243,88 +244,88 @@ postautoalias unix - n n - - pipe
   argv=/opt/postautoalias/bin/postautoalias ${nexthop} ${sender} ${recipient} ${domain} ${sasl_username} ${client_address}
 ```
 
-L'ordre des arguments est important : le bot lit `${domain}` (4ᵉ), `${sasl_username}`
-(5ᵉ) et `${client_address}` (6ᵉ). `${sasl_username}` est l'**identité authentifiée** :
-c'est la seule source de confiance (l'en-tête `From` n'est jamais utilisé pour
-l'autorisation). `${client_address}` est l'IP du client distant ; il n'intervient pas
-dans l'autorisation, il n'est **journalisé** que sur les rejets pour permettre un
-bannissement fail2ban (voir §10.1). Il est facultatif : si vous l'omettez, le bot
-fonctionne mais les logs de rejet porteront `client=-`.
+The order of the arguments matters: the bot reads `${domain}` (4th), `${sasl_username}`
+(5th) and `${client_address}` (6th). `${sasl_username}` is the **authenticated
+identity**: it is the only trusted source (the `From` header is never used for
+authorization). `${client_address}` is the remote client IP; it plays no role in
+authorization, it is only **logged** on rejections to allow a fail2ban ban (see §10.1).
+It is optional: if you omit it, the bot still works but rejection logs will carry
+`client=-`.
 
-### 7.3 Router l'adresse déclencheuse
+### 7.3 Route the trigger address
 
-On route uniquement `alias@exemple.com` vers le transport du bot via `transport_maps`.
+We route only `alias@example.com` to the bot's transport via `transport_maps`.
 
-`main.cf` :
+`main.cf`:
 
 ```ini
 transport_maps = hash:/etc/postfix/transport
 ```
 
-`/etc/postfix/transport` :
+`/etc/postfix/transport`:
 
 ```
-alias@exemple.com   postautoalias:
+alias@example.com   postautoalias:
 ```
 
 ```bash
 sudo postmap /etc/postfix/transport
 ```
 
-> Important : `alias@exemple.com` ne doit **pas** être une entrée de `aliases` (sinon
-> elle serait réécrite par `virtual_alias_maps` avant d'atteindre le transport). Les
-> alias créés, eux, sont de simples local-parts aléatoires : ils ne collisionnent pas
-> avec l'adresse déclencheuse.
+> Important: `alias@example.com` must **not** be an entry in `aliases` (otherwise it
+> would be rewritten by `virtual_alias_maps` before reaching the transport). The
+> created aliases are plain random local-parts: they do not collide with the trigger
+> address.
 
-#### Cas d'un domaine de mailbox virtuel (`virtual_mailbox_domains`)
+#### Case of a virtual mailbox domain (`virtual_mailbox_domains`)
 
-Si le domaine de l'adresse déclencheuse est servi comme **domaine de mailbox virtuel**
-(cas le plus courant des serveurs multi-domaines : mailcow, iRedMail, config manuelle…),
-`transport_maps` **ne suffit pas**. Postfix valide le destinataire au stade `RCPT`
-contre `virtual_mailbox_maps`, et comme `alias@exemple.com` n'y figure pas, il rejette
-*avant* de router :
+If the domain of the trigger address is served as a **virtual mailbox domain** (the
+most common case on multi-domain servers: mailcow, iRedMail, manual config…),
+`transport_maps` **is not enough**. Postfix validates the recipient at the `RCPT`
+stage against `virtual_mailbox_maps`, and since `alias@example.com` is not there, it
+rejects *before* routing:
 
 ```
-<alias@exemple.com>: Recipient address rejected: User unknown in virtual mailbox table
+<alias@example.com>: Recipient address rejected: User unknown in virtual mailbox table
 ```
 
-Pour confirmer la classe du domaine :
+To confirm the domain class:
 
 ```bash
 postconf virtual_mailbox_domains virtual_alias_domains virtual_mailbox_maps transport_maps
 ```
 
-Il faut alors **déclarer l'adresse comme destinataire valide**, en plus de la router. La
-valeur stockée ne sert qu'à passer la validation `RCPT` : `transport_maps` étant
-prioritaire, la remise part vers le pipe et la « remise mailbox » n'a jamais lieu.
+You must then **declare the address as a valid recipient**, in addition to routing it.
+The stored value only serves to pass `RCPT` validation: since `transport_maps` takes
+precedence, delivery goes to the pipe and the "mailbox delivery" never happens.
 
 ```bash
-# 1. marquer l'adresse comme destinataire connu (map dédiée, ajoutée aux existantes)
-echo 'alias@exemple.com   trigger' | sudo tee /etc/postfix/postautoalias_trigger
+# 1. mark the address as a known recipient (dedicated map, added to the existing ones)
+echo 'alias@example.com   trigger' | sudo tee /etc/postfix/postautoalias_trigger
 sudo postmap /etc/postfix/postautoalias_trigger
 ```
 
 ```ini
-# main.cf — APPEND à la valeur existante, ne pas la remplacer
-virtual_mailbox_maps = <vos_maps_existantes> hash:/etc/postfix/postautoalias_trigger
+# main.cf — APPEND to the existing value, do not replace it
+virtual_mailbox_maps = <your_existing_maps> hash:/etc/postfix/postautoalias_trigger
 ```
 
 ```bash
 sudo postfix reload
-# vérifications
-postmap -q alias@exemple.com hash:/etc/postfix/postautoalias_trigger   # -> trigger (destinataire valide)
-postmap -q alias@exemple.com hash:/etc/postfix/transport               # -> postautoalias: (routage)
+# checks
+postmap -q alias@example.com hash:/etc/postfix/postautoalias_trigger   # -> trigger (valid recipient)
+postmap -q alias@example.com hash:/etc/postfix/transport               # -> postautoalias: (routing)
 ```
 
-> Alternative : déclarer l'adresse dans `virtual_alias_maps` (statique) la rendrait
-> aussi valide, mais elle serait **réécrite** — il faudrait alors la mapper vers une
-> adresse elle-même routée vers le pipe. La map `virtual_mailbox_maps` « dummy »
-> ci-dessus est plus directe et sans effet de bord.
+> Alternative: declaring the address in `virtual_alias_maps` (static) would also make
+> it valid, but it would be **rewritten** — you would then have to map it to an address
+> itself routed to the pipe. The "dummy" `virtual_mailbox_maps` map above is more
+> direct and side-effect free.
 
-### 7.4 Exiger l'authentification (submission)
+### 7.4 Require authentication (submission)
 
-Les expéditeurs doivent passer par le port **submission (587)** authentifié. Vérifiez
-dans `master.cf` que le service `submission` a bien :
+Senders must go through the authenticated **submission port (587)**. Check in
+`master.cf` that the `submission` service has:
 
 ```
 submission inet n - y - - smtpd
@@ -333,35 +334,36 @@ submission inet n - y - - smtpd
   -o smtpd_client_restrictions=permit_sasl_authenticated,reject
 ```
 
-C'est ce qui garantit que `${sasl_username}` est renseigné quand le mail arrive au bot.
+This is what guarantees `${sasl_username}` is set when the mail reaches the bot.
 
-### 7.5 Bloquer le déclencheur en clair (anti-backscatter)
+### 7.5 Block the trigger in the clear (anti-backscatter)
 
-`transport_maps` route l'adresse déclencheuse **globalement** : elle s'applique aussi au
-service **SMTP public (port 25)**, où l'authentification n'a pas lieu. Sans garde-fou, un
-client non authentifié peut écrire à `alias@exemple.com` avec une enveloppe **falsifiée**
-(`MAIL FROM`). Postfix **accepte et met en file** le message *avant* de le passer au bot ;
-le bot le jette, mais à ce stade un rejet non nul ferait émettre à Postfix un **bounce vers
-l'adresse falsifiée** — du *backscatter* envoyé à des tiers (CWE-406).
+`transport_maps` routes the trigger address **globally**: it also applies to the
+**public SMTP service (port 25)**, where authentication does not happen. Without a
+safeguard, an unauthenticated client can write to `alias@example.com` with a **forged**
+envelope (`MAIL FROM`). Postfix **accepts and queues** the message *before* handing it
+to the bot; the bot drops it, but at that stage a non-zero rejection would make Postfix
+emit a **bounce to the forged address** — *backscatter* sent to third parties
+(CWE-406).
 
-Deux protections, complémentaires :
+Two complementary protections:
 
-1. **Le bot** jette silencieusement (exit `0`, aucun bounce) tout message sans
-   `${sasl_username}` : il ne peut donc jamais amplifier de mail vers un tiers. C'est le
-   filet de sécurité interne, mais il laisse Postfix mettre le message en file inutilement.
+1. **The bot** silently drops (exit `0`, no bounce) any message without
+   `${sasl_username}`: it can therefore never amplify mail toward a third party. This
+   is the internal safety net, but it still lets Postfix queue the message needlessly.
 
-2. **Postfix** doit refuser le déclencheur dès l'étape `RCPT` pour les clients non
-   authentifiés, pour que rien ne soit mis en file. Ajoutez une map de rejet, consultée
-   **après** `permit_sasl_authenticated` dans les restrictions destinataires globales :
+2. **Postfix** must refuse the trigger at the `RCPT` stage for unauthenticated clients,
+   so that nothing gets queued. Add a reject map, consulted **after**
+   `permit_sasl_authenticated` in the global recipient restrictions:
 
 ```bash
-echo 'alias@exemple.com   REJECT trigger accepts authenticated submission only' \
+echo 'alias@example.com   REJECT trigger accepts authenticated submission only' \
   | sudo tee /etc/postfix/postautoalias_reject_unauth
 sudo postmap /etc/postfix/postautoalias_reject_unauth
 ```
 
 ```ini
-# main.cf — l'ordre compte : permit_sasl_authenticated court-circuite AVANT le rejet
+# main.cf — order matters: permit_sasl_authenticated short-circuits BEFORE the reject
 smtpd_recipient_restrictions =
     permit_mynetworks
     permit_sasl_authenticated
@@ -369,16 +371,16 @@ smtpd_recipient_restrictions =
     reject_unauth_destination
 ```
 
-> Un expéditeur authentifié (submission) est accepté par `permit_sasl_authenticated` avant
-> d'atteindre la map. Sur le port 25, soit l'auth n'est pas offerte, soit le client ne
-> s'authentifie pas : il tombe sur le `REJECT`, et le déclencheur n'est joignable que par
-> submission authentifié. Vérifiez :
+> An authenticated (submission) sender is accepted by `permit_sasl_authenticated`
+> before reaching the map. On port 25, either auth is not offered or the client does
+> not authenticate: it hits the `REJECT`, and the trigger is reachable only via
+> authenticated submission. Verify:
 >
 > ```bash
-> postmap -q alias@exemple.com hash:/etc/postfix/postautoalias_reject_unauth   # -> REJECT ...
+> postmap -q alias@example.com hash:/etc/postfix/postautoalias_reject_unauth   # -> REJECT ...
 > ```
 
-### 7.6 Recharger Postfix
+### 7.6 Reload Postfix
 
 ```bash
 sudo postfix check && sudo systemctl reload postfix
@@ -386,134 +388,134 @@ sudo postfix check && sudo systemctl reload postfix
 
 ---
 
-## 8. Test de bout en bout
+## 8. End-to-end test
 
-Depuis un client mail **authentifié** comme `jean@exemple.com` (autorisé à l'étape 6),
-envoyez à `alias@exemple.com` un message avec **`new` comme sujet** (la commande est lue
-dans le sujet — voir « Commandes » ci-dessous).
+From a mail client **authenticated** as `john@example.com` (authorized in step 6), send
+to `alias@example.com` a message with **`new` as the subject** (the command is read from
+the subject — see "Commands" below).
 
-Résultat attendu :
+Expected result:
 
-1. réception d'un mail de confirmation « Votre nouvel alias : `xxxxxxxx@exemple.com` » ;
-2. une ligne en base :
+1. you receive a confirmation mail "Your new alias: `xxxxxxxx@example.com`";
+2. one row in the database:
 
 ```sql
 SELECT alias, destination, created_by, created_at FROM aliases ORDER BY id DESC LIMIT 1;
 SELECT at, outcome, sasl_user, alias FROM audit_log ORDER BY id DESC LIMIT 5;
 ```
 
-3. l'alias fonctionne : un mail envoyé à `xxxxxxxx@exemple.com` est redirigé vers
-   `jean@exemple.com`.
+3. the alias works: a mail sent to `xxxxxxxx@example.com` is redirected to
+   `john@example.com`.
 
-### Commandes (dans le sujet)
+### Commands (in the subject)
 
-| Sujet | Effet |
+| Subject | Effect |
 |---|---|
-| `new` | crée un alias aléatoire redirigé vers vous |
-| `destroy a1b2c3d4@exemple.com` | désactive un de **vos** alias |
-| *(autre / vide)* | renvoie un mail d'aide |
+| `new` | creates a random alias redirected to you |
+| `destroy a1b2c3d4@example.com` | deactivates one of **your** aliases |
+| *(other / empty)* | returns a help mail |
 
-Les mails (confirmation, aide, erreur) ne partent qu'aux expéditeurs **authentifiés et
-autorisés** ; sinon silence total.
+Mails (confirmation, help, error) go only to **authenticated and authorized** senders;
+otherwise total silence.
 
 ---
 
-## 9. Dépannage
+## 9. Troubleshooting
 
-Les livraisons apparaissent dans le journal Postfix. Les **rejets** (expéditeur non
-authentifié ou non autorisé) sont en plus journalisés par le bot via syslog (facilité
-`mail`, tag `postautoalias`), donc dans le même fichier :
+Deliveries show up in the Postfix log. **Rejections** (unauthenticated or unauthorized
+sender) are additionally logged by the bot via syslog (facility `mail`, tag
+`postautoalias`), hence in the same file:
 
 ```bash
 sudo journalctl -u postfix -f
-# ou
+# or
 sudo tail -f /var/log/mail.log
-# ne voir que les rejets du bot :
+# show only the bot's rejections:
 sudo grep -E 'postautoalias\[[0-9]+\]: rejected ' /var/log/mail.log
 ```
 
-Exemple de lignes de rejet (exploitées par fail2ban, §10.1) :
+Example rejection lines (used by fail2ban, §10.1):
 
 ```
-hôte postautoalias[2451]: rejected unauthorized sender: client=203.0.113.7 sasl="jean@exemple.com" from="jean@exemple.com"
-hôte postautoalias[2460]: rejected unauthenticated sender: client=203.0.113.9 from="pirate@ailleurs.net"
+host postautoalias[2451]: rejected unauthorized sender: client=203.0.113.7 sasl="john@example.com" from="john@example.com"
+host postautoalias[2460]: rejected unauthenticated sender: client=203.0.113.9 from="attacker@elsewhere.net"
 ```
 
-La table `audit_log` trace chaque tentative. Interprétation des codes de sortie
-(colonne `outcome`) :
+The `audit_log` table traces every attempt. Interpreting the exit codes (`outcome`
+column):
 
-| Symptôme | Cause probable | Piste |
+| Symptom | Likely cause | Lead |
 |---|---|---|
-| `outcome = rejected_unauthenticated` | `${sasl_username}` vide | Le mail n'est pas passé par submission authentifié ; vérifier §7.4. Le bot le jette silencieusement (exit `0`, pas de bounce) ; bloquez-le aussi au `RCPT` (§7.5) |
-| `outcome = rejected_unauthorized` | identité absente/inactive dans `allowed_senders` | Ajouter l'adresse (§6) |
-| `outcome = rate_limited` | limite atteinte | Voir `rate_limits` (§5) et `audit_log.detail` (`scope/window`) |
-| `outcome = error` + rejet temporaire | base injoignable, domaine non géré | Vérifier le DSN, `managed_domains`, PostgreSQL |
-| Rien ne se passe | routage | Vérifier `transport_maps` + `postmap`, et que `alias@…` n'est pas dans `aliases` |
+| `outcome = rejected_unauthenticated` | `${sasl_username}` empty | The mail did not go through authenticated submission; check §7.4. The bot drops it silently (exit `0`, no bounce); also block it at `RCPT` (§7.5) |
+| `outcome = rejected_unauthorized` | identity absent/inactive in `allowed_senders` | Add the address (§6) |
+| `outcome = rate_limited` | limit reached | See `rate_limits` (§5) and `audit_log.detail` (`scope/window`) |
+| `outcome = error` + temporary reject | database unreachable, unmanaged domain | Check the DSN, `managed_domains`, PostgreSQL |
+| Nothing happens | routing | Check `transport_maps` + `postmap`, and that `alias@…` is not in `aliases` |
 
-Codes de sortie (vers Postfix) : `0` succès **ou** rejet silencieux d'un mail non
-authentifié (jeté sans bounce, pour ne pas renvoyer de *backscatter* à une enveloppe
-falsifiée), `75` (EX_TEMPFAIL) → Postfix réessaie plus tard, `77` (EX_NOPERM) → rejet
-permanent (expéditeur authentifié mais non autorisé, ou limite atteinte), `78`
-(EX_CONFIG) → config illisible/invalide.
+Exit codes (to Postfix): `0` success **or** silent drop of an unauthenticated mail
+(dropped without a bounce, to avoid sending *backscatter* to a forged envelope), `75`
+(EX_TEMPFAIL) → Postfix retries later, `77` (EX_NOPERM) → permanent reject
+(authenticated but unauthorized sender, or limit reached), `78` (EX_CONFIG) →
+unreadable/invalid config.
 
-Test manuel du binaire (simule l'appel de Postfix) :
+Manual test of the binary (simulates Postfix's call):
 
 ```bash
-printf 'From: jean@exemple.com\r\nSubject: new\r\n\r\n' | \
+printf 'From: john@example.com\r\nSubject: new\r\n\r\n' | \
   sudo -u postautoalias /opt/postautoalias/bin/postautoalias \
-    "" "jean@exemple.com" "alias@exemple.com" "exemple.com" "jean@exemple.com" "203.0.113.7"
+    "" "john@example.com" "alias@example.com" "example.com" "john@example.com" "203.0.113.7"
 echo "exit=$?"
 ```
 
-Le 6ᵉ argument (`203.0.113.7`) simule `${client_address}` ; il n'apparaît que dans les
-lignes de rejet (syslog, tag `postautoalias`).
+The 6th argument (`203.0.113.7`) simulates `${client_address}`; it only appears in the
+rejection lines (syslog, tag `postautoalias`).
 
 ---
 
-## 10. Sécurité / durcissement
+## 10. Security / hardening
 
-- **Identité de confiance = SASL**, jamais l'en-tête `From` (anti-usurpation). Ne
-  routez l'adresse déclencheuse que depuis un flux authentifié.
-- **Deux rôles PostgreSQL** : Postfix n'a qu'un accès **lecture seule** à `aliases` ;
-  le mot de passe exposé dans `pgsql-aliases.cf` ne permet rien d'autre.
-- **Secrets** : `config.json` (`0640`, groupe `postautoalias`) et `pgsql-aliases.cf`
-  (`0640`, groupe `postfix`) ne sont jamais lisibles par tout le monde.
-- **Limites anti-abus** activées par défaut (§5) : elles bornent un compte autorisé
-  compromis et un flood global. Ajustez selon l'usage réel.
-- **Utilisateur dédié non privilégié** (`postautoalias`, `nologin`) pour l'exécution.
-- **TLS obligatoire** sur submission (`smtpd_tls_security_level=encrypt`) pour ne pas
-  exposer les identifiants SASL.
+- **Trusted identity = SASL**, never the `From` header (anti-spoofing). Only route the
+  trigger address from an authenticated flow.
+- **Two PostgreSQL roles**: Postfix has only **read-only** access to `aliases`; the
+  password exposed in `pgsql-aliases.cf` allows nothing else.
+- **Secrets**: `config.json` (`0640`, group `postautoalias`) and `pgsql-aliases.cf`
+  (`0640`, group `postfix`) are never world-readable.
+- **Anti-abuse limits** enabled by default (§5): they bound a compromised authorized
+  account and a global flood. Tune them to actual usage.
+- **Dedicated unprivileged user** (`postautoalias`, `nologin`) for execution.
+- **Mandatory TLS** on submission (`smtpd_tls_security_level=encrypt`) so SASL
+  credentials are not exposed.
 
-### 10.1 Bannir les abus avec fail2ban
+### 10.1 Ban abuse with fail2ban
 
-Le bot journalise chaque **rejet** sur syslog (facilité `mail`, tag `postautoalias`,
-donc dans `/var/log/mail.log`) avec l'**IP du client** issue de `${client_address}` :
+The bot logs every **rejection** to syslog (facility `mail`, tag `postautoalias`, hence
+in `/var/log/mail.log`) with the **client IP** taken from `${client_address}`:
 
 ```
-postautoalias[2451]: rejected unauthorized sender: client=203.0.113.7 sasl="jean@exemple.com" from="…"
+postautoalias[2451]: rejected unauthorized sender: client=203.0.113.7 sasl="john@example.com" from="…"
 postautoalias[2460]: rejected unauthenticated sender: client=203.0.113.9 from="…"
 ```
 
-- `rejected unauthorized` : client **authentifié** mais absent de `allowed_senders`
-  (identité SASL volée/non habilitée qui sonde l'adresse déclencheuse).
-- `rejected unauthenticated` : client **sans SASL** atteignant le déclencheur. Si le
-  blocage au `RCPT` (§7.5) est en place, ce cas ne devrait pas arriver ; la règle sert
-  alors de filet et détecte les sondes.
+- `rejected unauthorized`: **authenticated** client absent from `allowed_senders`
+  (stolen/unauthorized SASL identity probing the trigger address).
+- `rejected unauthenticated`: client **without SASL** reaching the trigger. If the
+  `RCPT` block (§7.5) is in place, this case should not happen; the rule then acts as a
+  safety net and detects probes.
 
-> Prérequis : l'argument `${client_address}` doit figurer dans `master.cf` (§7.2),
-> sinon les lignes portent `client=-` et fail2ban n'a aucune IP à bannir.
+> Prerequisite: the `${client_address}` argument must be present in `master.cf` (§7.2),
+> otherwise the lines carry `client=-` and fail2ban has no IP to ban.
 
-**Filtre** `/etc/fail2ban/filter.d/postautoalias.conf` :
+**Filter** `/etc/fail2ban/filter.d/postautoalias.conf`:
 
 ```ini
 [Definition]
-# On bannit les deux types de rejet. Pour ne viser que les comptes autorisés
-# compromis, remplacer "(?:unauthorized|unauthenticated)" par "unauthorized".
+# We ban both rejection types. To target only compromised authorized accounts,
+# replace "(?:unauthorized|unauthenticated)" with "unauthorized".
 failregex = postautoalias(?:\[\d+\])?: rejected (?:unauthorized|unauthenticated) sender: client=<HOST>\b
 ignoreregex =
 ```
 
-**Jail** `/etc/fail2ban/jail.d/postautoalias.conf` :
+**Jail** `/etc/fail2ban/jail.d/postautoalias.conf`:
 
 ```ini
 [postautoalias]
@@ -524,36 +526,36 @@ backend  = auto
 maxretry = 3
 findtime = 1h
 bantime  = 24h
-# ports fermés au client banni (action iptables/nftables par défaut)
+# ports closed to the banned client (default iptables/nftables action)
 port     = smtp,submission,submissions
 ```
 
-Vérifier le filtre sur les logs existants, puis (re)charger fail2ban :
+Check the filter against the existing logs, then (re)load fail2ban:
 
 ```bash
-# teste la regex et affiche les IP/among matchées (0 ban réel)
+# tests the regex and shows the matched IPs (0 real ban)
 sudo fail2ban-regex /var/log/mail.log /etc/fail2ban/filter.d/postautoalias.conf
 
 sudo systemctl reload fail2ban
 sudo fail2ban-client status postautoalias
 ```
 
-> Note : sur un serveur multi-domaines partagé, un même NAT peut masquer plusieurs
-> clients légitimes derrière une IP. Ajustez `maxretry`/`findtime`/`bantime` et, au
-> besoin, `ignoreip` pour vos plages de confiance.
+> Note: on a shared multi-domain server, a single NAT may hide several legitimate
+> clients behind one IP. Adjust `maxretry`/`findtime`/`bantime` and, if needed,
+> `ignoreip` for your trusted ranges.
 
 ---
 
-## 11. Mise à jour
+## 11. Updating
 
 ```bash
 cd postautoalias && git pull
 make build
 sudo install -o root -g root -m 0755 bin/postautoalias /opt/postautoalias/bin/postautoalias
-# pas de redémarrage de service : le prochain mail utilise déjà le nouveau binaire.
+# no service restart: the next mail already uses the new binary.
 ```
 
-S'il y a de nouvelles migrations, appliquez-les avant de déployer le binaire :
+If there are new migrations, apply them before deploying the binary:
 
 ```bash
 psql "postgres://postautoalias:...@127.0.0.1/postautoalias" -f migrations/000X_xxx.sql

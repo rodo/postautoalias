@@ -1,69 +1,69 @@
 # postautoalias
 
-Bot Postfix de gestion d'alias par mail. Un expéditeur **authentifié (SASL)** et
-**autorisé** envoie un mail à une adresse déclencheuse ; la **commande est lue dans le
-sujet** et le bot répond par mail.
+Postfix bot for managing aliases by mail. An **authenticated (SASL)** and **authorized**
+sender emails a trigger address; the **command is read from the subject** and the bot
+replies by mail.
 
-- Spécifications complètes : [`SPECIFICATIONS.md`](SPECIFICATIONS.md)
-- Guide d'installation (PostgreSQL + Postfix pas à pas) : [`docs/INSTALLATION.md`](docs/INSTALLATION.md)
+- Full specifications: [`SPECIFICATIONS.md`](SPECIFICATIONS.md)
+- Installation guide (PostgreSQL + Postfix, step by step): [`docs/INSTALLATION.md`](docs/INSTALLATION.md)
+  (French version: [`docs/INSTALLATION_fr.md`](docs/INSTALLATION_fr.md))
 
-## Commandes (dans le sujet du mail)
+## Commands (in the mail subject)
 
-| Sujet | Effet | Réponse |
+| Subject | Effect | Reply |
 |---|---|---|
-| `new` | crée un alias aléatoire unique redirigé vers l'expéditeur | mail de confirmation avec l'alias |
-| `destroy <alias>` | désactive un de **vos** alias (ex. `destroy a1b2c3d4@exemple.com`) | mail de confirmation |
-| *(autre / vide)* | — | mail d'aide listant les commandes |
+| `new` | creates a unique random alias redirected to the sender | confirmation mail with the alias |
+| `destroy <alias>` | disables one of **your** aliases (e.g. `destroy a1b2c3d4@example.com`) | confirmation mail |
+| *(other / empty)* | — | help mail listing the commands |
 
-Un mail n'est **jamais** envoyé à un expéditeur non authentifié ou non autorisé (silence).
-Les mails (confirmation, aide, erreur explicite) ne partent qu'aux expéditeurs autorisés.
+A mail is **never** sent to an unauthenticated or unauthorized sender (silence).
+Mails (confirmation, help, explicit error) go only to authorized senders.
 
-## Principes
+## Principles
 
-- **Go**, binaire statique, une seule dépendance externe (le driver PostgreSQL `pgx`).
-- **Requêtes SQL paramétrées uniquement** — aucune donnée du mail n'est concaténée.
-- Identité de confiance = **utilisateur SASL**, jamais l'en-tête `From` (anti-usurpation).
-- **Limites anti-abus / anti-DDoS** par expéditeur et globales (heure/jour/an/total),
-  appliquées de façon atomique (verrou consultatif + comptage + insertion en une
-  transaction).
+- **Go**, static binary, a single external dependency (the PostgreSQL driver `pgx`).
+- **Parameterized SQL queries only** — no mail data is ever concatenated.
+- Trusted identity = **SASL user**, never the `From` header (anti-spoofing).
+- **Anti-abuse / anti-DDoS limits** per sender and global (hour/day/year/total),
+  applied atomically (advisory lock + counting + insertion in a single transaction).
 
-## Arborescence
+## Layout
 
 ```
-cmd/postautoalias/      point d'entrée (invoqué par le transport pipe Postfix)
+cmd/postautoalias/      entry point (invoked by the Postfix pipe transport)
 internal/
-  alias/                génération CSPRNG de l'alias
-  config/               chargement/validation de la config JSON
-  core/                 types et erreurs partagés (aucune dépendance)
-  exitcode/             codes sysexits.h (bounce vs retry)
+  alias/                CSPRNG alias generation
+  config/               loading/validation of the JSON config
+  core/                 shared types and errors (no dependency)
+  exitcode/             sysexits.h codes (bounce vs retry)
   handler/              orchestration (testable via interfaces)
-  mailer/               envoi via sendmail local
-  mailmsg/              parsing du mail + construction de la confirmation
-  store/                couche PostgreSQL (pgx) — seule à importer le driver
-migrations/             schéma SQL
+  mailer/               sending via local sendmail
+  mailmsg/              mail parsing + building the confirmation
+  store/                PostgreSQL layer (pgx) — the only one importing the driver
+migrations/             SQL schema
 ```
 
-## Démarrage
+## Getting started
 
 ```bash
-# dépendances + build
+# dependencies + build
 go mod download
 make build
 ./bin/postautoalias --version    # postautoalias v1.1.0 (commit abc1234, built ..., go1.27.5)
 
-# base de données
+# database
 createdb postautoalias
 psql "postgres:///postautoalias" -f migrations/0001_init.sql
 
-# autoriser un expéditeur
+# authorize a sender
 psql "postgres:///postautoalias" \
-  -c "INSERT INTO allowed_senders (address) VALUES ('jean@exemple.com');"
+  -c "INSERT INTO allowed_senders (address) VALUES ('john@example.com');"
 
 # configuration
-cp config.example.json /etc/postautoalias/config.json   # puis éditer
+cp config.example.json /etc/postautoalias/config.json   # then edit
 ```
 
-Le bot lit sa config depuis `POSTAUTOALIAS_CONFIG` (défaut :
+The bot reads its config from `POSTAUTOALIAS_CONFIG` (default:
 `/etc/postautoalias/config.json`).
 
 ## Tests
@@ -72,33 +72,32 @@ Le bot lit sa config depuis `POSTAUTOALIAS_CONFIG` (défaut :
 make test          # go test -race ./...
 ```
 
-Les tests unitaires couvrent la génération d'alias, la logique de rate limiting, le
-chargement de config, le parsing/rendu des mails et l'orchestration du handler (via des
-fakes, sans base ni serveur mail).
+The unit tests cover alias generation, rate-limiting logic, config loading, mail
+parsing/rendering and handler orchestration (via fakes, without a database or mail
+server).
 
-### Tests d'intégration PostgreSQL
+### PostgreSQL integration tests
 
-La couche `store` est couverte par des tests d'intégration gated par le build tag
-`integration`. Ils appliquent la migration, puis vérifient sur une vraie base :
-autorisation, création d'alias, unicité/collision (`ErrExhausted`), limites par
-expéditeur et globales (`ErrRateLimited`), et l'audit. Sans `POSTAUTOALIAS_TEST_DSN`
-ils sont simplement ignorés.
+The `store` layer is covered by integration tests gated by the `integration` build
+tag. They apply the migration, then verify against a real database: authorization,
+alias creation, uniqueness/collision (`ErrExhausted`), per-sender and global limits
+(`ErrRateLimited`), and the audit log. Without `POSTAUTOALIAS_TEST_DSN` they are simply
+skipped.
 
 ```bash
-# base jetable (les tables sont TRUNCATE entre chaque test)
+# disposable database (tables are TRUNCATEd between each test)
 export POSTAUTOALIAS_TEST_DSN='postgres://user:pass@localhost:5432/db?sslmode=disable'
 go test -tags=integration -race ./internal/store/...
 ```
 
-Les deux suites tournent en CI (GitHub Actions, `.github/workflows/ci.yml`) : un job
-`test` (unitaires + gofmt + vet + build) et un job `integration` avec un service
-PostgreSQL.
+Both suites run in CI (GitHub Actions, `.github/workflows/ci.yml`): a `test` job (unit +
+gofmt + vet + build) and an `integration` job with a PostgreSQL service.
 
-## Intégration Postfix
+## Postfix integration
 
-Voir `SPECIFICATIONS.md` §5. En résumé :
+See `SPECIFICATIONS.md` §5. In short:
 
-- `virtual_alias_maps = pgsql:/etc/postfix/pgsql-aliases.cf` (lecture des alias) ;
-- un transport `pipe` dans `master.cf` qui invoque `bin/postautoalias` avec
-  `${nexthop} ${sender} ${recipient} ${domain} ${sasl_username}` ;
-- routage de l'adresse déclencheuse vers ce transport.
+- `virtual_alias_maps = pgsql:/etc/postfix/pgsql-aliases.cf` (reading the aliases);
+- a `pipe` transport in `master.cf` that invokes `bin/postautoalias` with
+  `${nexthop} ${sender} ${recipient} ${domain} ${sasl_username}`;
+- routing of the trigger address to that transport.
