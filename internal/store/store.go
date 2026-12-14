@@ -91,8 +91,20 @@ func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain 
 			return "", fmt.Errorf("store: generate: %w", err)
 		}
 		full := local + "@" + domain
-		_, err = tx.Exec(ctx, insert, full, destination, domain, createdBy)
+
+		// Each attempt runs inside a SAVEPOINT (pgx nested transaction): a
+		// unique-constraint violation otherwise aborts the whole transaction
+		// (SQLSTATE 25P02) and we could not retry while keeping the advisory
+		// lock and the quota check.
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return "", fmt.Errorf("store: savepoint: %w", err)
+		}
+		_, err = sp.Exec(ctx, insert, full, destination, domain, createdBy)
 		if err == nil {
+			if err := sp.Commit(ctx); err != nil {
+				return "", fmt.Errorf("store: release savepoint: %w", err)
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return "", fmt.Errorf("store: commit: %w", err)
 			}
@@ -100,7 +112,8 @@ func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain 
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
-			continue // collision, try another local-part
+			_ = sp.Rollback(ctx) // undo this attempt, keep the outer tx alive
+			continue             // collision, try another local-part
 		}
 		return "", fmt.Errorf("store: insert: %w", err)
 	}

@@ -1,0 +1,216 @@
+//go:build integration
+
+// Integration tests for the PostgreSQL store. They require a running database
+// and are gated behind the `integration` build tag so the default `go test`
+// never needs one. Point POSTAUTOALIAS_TEST_DSN at a throwaway database:
+//
+//	POSTAUTOALIAS_TEST_DSN='postgres://user:pass@localhost:5432/db?sslmode=disable' \
+//	  go test -tags=integration ./internal/store/...
+//
+// WARNING: the helper TRUNCATEs the tables between tests — use a disposable DB.
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/rquiedeville/postautoalias/internal/config"
+	"github.com/rquiedeville/postautoalias/internal/core"
+)
+
+const migrationPath = "../../migrations/0001_init.sql"
+
+func newTestStore(t *testing.T, mutate func(*config.Config)) (*Store, *pgxpool.Pool) {
+	t.Helper()
+	dsn := os.Getenv("POSTAUTOALIAS_TEST_DSN")
+	if dsn == "" {
+		t.Skip("POSTAUTOALIAS_TEST_DSN not set; skipping integration tests")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	sql, err := os.ReadFile(migrationPath)
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	// pgx uses the simple protocol when no args are passed, allowing the
+	// multi-statement migration to run in one call.
+	if _, err := pool.Exec(ctx, string(sql)); err != nil {
+		t.Fatalf("apply migration: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `TRUNCATE aliases, allowed_senders, audit_log RESTART IDENTITY`); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+
+	cfg := defaultTestConfig()
+	if mutate != nil {
+		mutate(cfg)
+	}
+	return New(pool, cfg), pool
+}
+
+func defaultTestConfig() *config.Config {
+	c := &config.Config{ManagedDomains: []string{"exemple.com"}}
+	c.Alias.Length = 8
+	c.Alias.Charset = "abcdefghijklmnopqrstuvwxyz0123456789"
+	c.Alias.MaxAttempts = 5
+	c.Mail.BotFrom = "bot@exemple.com"
+	// Rate limits all 0 => unlimited unless a test overrides them.
+	return c
+}
+
+func countAliases(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM aliases`).Scan(&n); err != nil {
+		t.Fatalf("count aliases: %v", err)
+	}
+	return n
+}
+
+func TestIntegrationIsAllowed(t *testing.T) {
+	s, pool := newTestStore(t, nil)
+	ctx := context.Background()
+
+	_, err := pool.Exec(ctx,
+		`INSERT INTO allowed_senders (address, active) VALUES ($1, TRUE), ($2, FALSE)`,
+		"jean@exemple.com", "pierre@exemple.com")
+	if err != nil {
+		t.Fatalf("seed allowed_senders: %v", err)
+	}
+
+	cases := map[string]bool{
+		"jean@exemple.com":    true,  // active
+		"pierre@exemple.com":  false, // inactive
+		"inconnu@exemple.com": false, // absent
+	}
+	for addr, want := range cases {
+		got, err := s.IsAllowed(ctx, addr)
+		if err != nil {
+			t.Fatalf("IsAllowed(%q): %v", addr, err)
+		}
+		if got != want {
+			t.Errorf("IsAllowed(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+func TestIntegrationCreateAliasSuccess(t *testing.T) {
+	s, pool := newTestStore(t, nil)
+	ctx := context.Background()
+
+	alias, err := s.CreateAlias(ctx, "jean@exemple.com", "jean@exemple.com", "exemple.com")
+	if err != nil {
+		t.Fatalf("CreateAlias: %v", err)
+	}
+	wantSuffix := "@exemple.com"
+	if len(alias) != s.cfg.Alias.Length+len(wantSuffix) || alias[len(alias)-len(wantSuffix):] != wantSuffix {
+		t.Errorf("alias %q does not match <%d chars>%s", alias, s.cfg.Alias.Length, wantSuffix)
+	}
+
+	var dest, createdBy string
+	err = pool.QueryRow(ctx,
+		`SELECT destination, created_by FROM aliases WHERE alias = $1`, alias).Scan(&dest, &createdBy)
+	if err != nil {
+		t.Fatalf("read back alias: %v", err)
+	}
+	if dest != "jean@exemple.com" || createdBy != "jean@exemple.com" {
+		t.Errorf("row = dest %q / created_by %q", dest, createdBy)
+	}
+}
+
+func TestIntegrationUniqueCollisionExhausts(t *testing.T) {
+	// Tiny space (charset "ab", length 1 => 2 possible local-parts) forces a
+	// collision after both are taken, exercising the retry loop and ErrExhausted.
+	s, pool := newTestStore(t, func(c *config.Config) {
+		c.Alias.Charset = "ab"
+		c.Alias.Length = 1
+		c.Alias.MaxAttempts = 5
+	})
+	ctx := context.Background()
+
+	for i := 0; i < 2; i++ {
+		if _, err := s.CreateAlias(ctx, "jean@exemple.com", "jean@exemple.com", "exemple.com"); err != nil {
+			t.Fatalf("create #%d: unexpected error: %v", i+1, err)
+		}
+	}
+	if n := countAliases(t, pool); n != 2 {
+		t.Fatalf("expected 2 aliases (a@, b@), got %d", n)
+	}
+
+	_, err := s.CreateAlias(ctx, "jean@exemple.com", "jean@exemple.com", "exemple.com")
+	if !errors.Is(err, core.ErrExhausted) {
+		t.Errorf("err = %v, want ErrExhausted", err)
+	}
+	if n := countAliases(t, pool); n != 2 {
+		t.Errorf("exhausted attempt must not insert; count = %d, want 2", n)
+	}
+}
+
+func TestIntegrationRateLimitPerSender(t *testing.T) {
+	s, pool := newTestStore(t, func(c *config.Config) {
+		c.RateLimits.PerSender.Hour = 2 // only the hour window is constrained
+	})
+	ctx := context.Background()
+
+	for i := 0; i < 2; i++ {
+		if _, err := s.CreateAlias(ctx, "jean@exemple.com", "jean@exemple.com", "exemple.com"); err != nil {
+			t.Fatalf("create #%d: %v", i+1, err)
+		}
+	}
+
+	_, err := s.CreateAlias(ctx, "jean@exemple.com", "jean@exemple.com", "exemple.com")
+	if !errors.Is(err, core.ErrRateLimited) {
+		t.Errorf("err = %v, want ErrRateLimited", err)
+	}
+	if n := countAliases(t, pool); n != 2 {
+		t.Errorf("rate-limited attempt must not insert; count = %d, want 2", n)
+	}
+}
+
+func TestIntegrationRateLimitGlobalBackstop(t *testing.T) {
+	s, _ := newTestStore(t, func(c *config.Config) {
+		c.RateLimits.Global.Hour = 1 // one creation globally, any sender
+	})
+	ctx := context.Background()
+
+	if _, err := s.CreateAlias(ctx, "a@exemple.com", "a@exemple.com", "exemple.com"); err != nil {
+		t.Fatalf("first create (user a): %v", err)
+	}
+	_, err := s.CreateAlias(ctx, "b@exemple.com", "b@exemple.com", "exemple.com")
+	if !errors.Is(err, core.ErrRateLimited) {
+		t.Errorf("second create (user b) err = %v, want ErrRateLimited (global backstop)", err)
+	}
+}
+
+func TestIntegrationLogAudit(t *testing.T) {
+	s, pool := newTestStore(t, nil)
+	ctx := context.Background()
+
+	err := s.LogAudit(ctx, core.AuditEntry{
+		SASLUser: "jean@exemple.com",
+		Outcome:  core.OutcomeCreated,
+		Alias:    "a1b2c3d4@exemple.com",
+	})
+	if err != nil {
+		t.Fatalf("LogAudit: %v", err)
+	}
+
+	var outcome, alias string
+	err = pool.QueryRow(ctx,
+		`SELECT outcome, alias FROM audit_log ORDER BY id DESC LIMIT 1`).Scan(&outcome, &alias)
+	if err != nil {
+		t.Fatalf("read audit row: %v", err)
+	}
+	if outcome != string(core.OutcomeCreated) || alias != "a1b2c3d4@exemple.com" {
+		t.Errorf("audit row = outcome %q / alias %q", outcome, alias)
+	}
+}

@@ -62,7 +62,25 @@ make test          # go test -race ./...
 
 Les tests unitaires couvrent la génération d'alias, la logique de rate limiting, le
 chargement de config, le parsing/rendu des mails et l'orchestration du handler (via des
-fakes, sans base ni serveur mail). Ils tournent en CI (GitHub Actions, `.github/workflows/ci.yml`).
+fakes, sans base ni serveur mail).
+
+### Tests d'intégration PostgreSQL
+
+La couche `store` est couverte par des tests d'intégration gated par le build tag
+`integration`. Ils appliquent la migration, puis vérifient sur une vraie base :
+autorisation, création d'alias, unicité/collision (`ErrExhausted`), limites par
+expéditeur et globales (`ErrRateLimited`), et l'audit. Sans `POSTAUTOALIAS_TEST_DSN`
+ils sont simplement ignorés.
+
+```bash
+# base jetable (les tables sont TRUNCATE entre chaque test)
+export POSTAUTOALIAS_TEST_DSN='postgres://user:pass@localhost:5432/db?sslmode=disable'
+go test -tags=integration -race ./internal/store/...
+```
+
+Les deux suites tournent en CI (GitHub Actions, `.github/workflows/ci.yml`) : un job
+`test` (unitaires + gofmt + vet + build) et un job `integration` avec un service
+PostgreSQL.
 
 ## Intégration Postfix
 
