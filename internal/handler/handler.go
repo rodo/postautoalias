@@ -7,6 +7,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/rodo/postautoalias/internal/config"
@@ -45,11 +48,13 @@ type Handler struct {
 	cfg    *config.Config
 	store  Store
 	mailer Mailer
+	logw   io.Writer // operational log sink; os.Stderr in production
 }
 
-// New builds a Handler.
+// New builds a Handler. Operational log lines go to os.Stderr, which Postfix
+// captures into the mail log.
 func New(cfg *config.Config, store Store, mailer Mailer) *Handler {
-	return &Handler{cfg: cfg, store: store, mailer: mailer}
+	return &Handler{cfg: cfg, store: store, mailer: mailer, logw: os.Stderr}
 }
 
 // Handle processes one request and returns a sysexits.h exit code. No mail is
@@ -96,6 +101,11 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		return exitcode.TempFail
 	}
 	if !allowed {
+		// Log the rejected attempt to the mail log so operators can notice an
+		// authenticated-but-unauthorized identity probing the trigger, in
+		// addition to the database audit trail. %q escapes any control bytes in
+		// the attacker-controlled From header to avoid log injection.
+		h.logf("rejected unauthorized sender: sasl=%q from=%q", user, fromHeader)
 		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeRejectedUnauthorized})
 		return exitcode.NoPerm
 	}
@@ -187,4 +197,13 @@ func (h *Handler) sendAndAudit(ctx context.Context, to string, msg []byte, e cor
 // audit records an attempt on a best-effort basis.
 func (h *Handler) audit(ctx context.Context, e core.AuditEntry) {
 	_ = h.store.LogAudit(ctx, e)
+}
+
+// logf writes one operational log line to the handler's log sink. It is the
+// real-time counterpart to the database audit trail and is best-effort.
+func (h *Handler) logf(format string, args ...any) {
+	if h.logw == nil {
+		return
+	}
+	fmt.Fprintf(h.logw, "postautoalias: "+format+"\n", args...)
 }
