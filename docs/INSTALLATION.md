@@ -1,0 +1,337 @@
+# Installation
+
+Guide d'installation de **postautoalias** sur un serveur Postfix + PostgreSQL.
+
+Le bot n'est **pas un service** : il n'y a pas de processus permanent. Postfix l'exécute
+à la demande, une fois par mail reçu sur l'adresse déclencheuse, via un transport
+`pipe`. Il lit le message sur son entrée standard, crée l'alias, puis se termine avec un
+code de sortie `sysexits.h` qui indique à Postfix quoi faire (livrer / rejeter / réessayer).
+
+Dans tout ce guide, le domaine d'exemple est `exemple.com` : remplacez-le par le vôtre.
+
+---
+
+## 1. Prérequis
+
+- Un serveur **Postfix** déjà fonctionnel, **autoritaire** pour le(s) domaine(s) des
+  alias (ici `exemple.com`), avec le **support SASL sur le port submission (587)** :
+  les expéditeurs doivent s'authentifier pour créer un alias.
+- **PostgreSQL** ≥ 12, accessible depuis le serveur mail (local de préférence).
+- **Go** ≥ 1.22 pour compiler (sur la machine de build ; le binaire produit est statique
+  et n'a besoin d'aucune dépendance à l'exécution).
+- Le module Postfix `pgsql` (paquet `postfix-pgsql` sur Debian/Ubuntu).
+
+```bash
+sudo apt-get install postfix-pgsql    # Debian/Ubuntu
+```
+
+---
+
+## 2. Compiler le binaire
+
+```bash
+git clone https://github.com/rodo/postautoalias.git
+cd postautoalias
+go mod download
+make build            # produit bin/postautoalias (statique, CGO désactivé)
+```
+
+Vérifiez :
+
+```bash
+file bin/postautoalias     # ... statically linked
+```
+
+---
+
+## 3. Base de données PostgreSQL
+
+### 3.1 Rôles et base
+
+On sépare deux identités (moindre privilège) :
+
+- `postautoalias` — utilisée par le **bot** (lecture + insertion) ;
+- `postfix_lookup` — utilisée par **Postfix** pour résoudre les alias (lecture seule).
+
+```bash
+sudo -u postgres psql <<'SQL'
+CREATE ROLE postautoalias  LOGIN PASSWORD 'CHANGEZ_MOI_BOT';
+CREATE ROLE postfix_lookup LOGIN PASSWORD 'CHANGEZ_MOI_LOOKUP';
+CREATE DATABASE postautoalias OWNER postautoalias;
+GRANT CONNECT ON DATABASE postautoalias TO postfix_lookup;
+SQL
+```
+
+### 3.2 Schéma
+
+La migration crée les tables et index. On l'applique en tant que **propriétaire** de la
+base (`postautoalias`) :
+
+```bash
+psql "postgres://postautoalias:CHANGEZ_MOI_BOT@127.0.0.1/postautoalias" \
+     -f migrations/0001_init.sql
+```
+
+### 3.3 Droits de lecture pour Postfix
+
+Postfix n'a besoin que de **lire** la table `aliases` :
+
+```bash
+sudo -u postgres psql -d postautoalias <<'SQL'
+GRANT USAGE  ON SCHEMA public       TO postfix_lookup;
+GRANT SELECT ON aliases             TO postfix_lookup;
+SQL
+```
+
+> Le rôle `postautoalias` est propriétaire des tables : il a déjà tous les droits
+> nécessaires (SELECT sur `aliases`/`allowed_senders`, INSERT sur `aliases`/`audit_log`).
+> Le bot n'exécute ni UPDATE ni DELETE en v1.
+
+---
+
+## 4. Déployer le binaire et créer l'utilisateur système
+
+```bash
+# utilisateur système dédié, sans shell ni home de connexion
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin postautoalias
+
+# binaire
+sudo install -D -o root -g root -m 0755 bin/postautoalias /opt/postautoalias/bin/postautoalias
+```
+
+---
+
+## 5. Configuration du bot
+
+Le bot lit sa configuration dans **`/etc/postautoalias/config.json`** (chemin par
+défaut). Le transport `pipe` de Postfix ne permet pas de passer de variable
+d'environnement simplement : conservez ce chemin par défaut.
+
+```bash
+sudo install -d -o root -g postautoalias -m 0750 /etc/postautoalias
+sudo install -o root -g postautoalias -m 0640 config.example.json /etc/postautoalias/config.json
+sudo nano /etc/postautoalias/config.json
+```
+
+Exemple :
+
+```json
+{
+  "database": { "dsn": "postgres://postautoalias:CHANGEZ_MOI_BOT@127.0.0.1/postautoalias?sslmode=disable" },
+  "alias": { "length": 8, "charset": "abcdefghijklmnopqrstuvwxyz0123456789", "max_attempts": 5 },
+  "mail": {
+    "bot_from": "alias-bot@exemple.com",
+    "confirmation_subject": "Votre nouvel alias : {alias}"
+  },
+  "managed_domains": ["exemple.com"],
+  "notify_unauthorized": false,
+  "notify_rate_limited": false,
+  "rate_limits": {
+    "per_sender": { "hour": 3, "day": 10, "year": 300, "total": 500 },
+    "global":     { "hour": 10, "day": 50, "year": 2000, "total": 5000 }
+  }
+}
+```
+
+> Le fichier contient le mot de passe de la base : droits `0640`, groupe
+> `postautoalias`, jamais en lecture pour tout le monde.
+
+---
+
+## 6. Autoriser des expéditeurs
+
+Seules les identités **SASL** listées (et actives) dans `allowed_senders` peuvent créer
+des alias.
+
+```bash
+psql "postgres://postautoalias:CHANGEZ_MOI_BOT@127.0.0.1/postautoalias" <<'SQL'
+INSERT INTO allowed_senders (address, note) VALUES ('jean@exemple.com', 'admin');
+SQL
+```
+
+Pour en désactiver un sans le supprimer :
+
+```sql
+UPDATE allowed_senders SET active = FALSE WHERE address = 'jean@exemple.com';
+```
+
+---
+
+## 7. Configuration Postfix
+
+Trois éléments : la **lecture** des alias (map pgsql), le **transport** vers le bot, et
+le **routage** de l'adresse déclencheuse vers ce transport.
+
+### 7.1 Lecture des alias (`virtual_alias_maps`)
+
+Créez `/etc/postfix/pgsql-aliases.cf` (lu par Postfix, identité lecture seule) :
+
+```ini
+hosts    = 127.0.0.1
+user     = postfix_lookup
+password = CHANGEZ_MOI_LOOKUP
+dbname   = postautoalias
+query    = SELECT destination FROM aliases WHERE alias = '%s' AND active = TRUE
+```
+
+```bash
+sudo chown root:postfix /etc/postfix/pgsql-aliases.cf
+sudo chmod 0640 /etc/postfix/pgsql-aliases.cf
+```
+
+Dans `main.cf` :
+
+```ini
+virtual_alias_maps = pgsql:/etc/postfix/pgsql-aliases.cf
+```
+
+> `%s` est le placeholder de Postfix ; son client pgsql échappe la valeur recherchée.
+> C'est la seule requête que Postfix exécute lui-même.
+
+### 7.2 Transport vers le bot (`master.cf`)
+
+Ajoutez à la fin de `/etc/postfix/master.cf` :
+
+```
+postautoalias unix - n n - - pipe
+  flags=DRhu user=postautoalias
+  argv=/opt/postautoalias/bin/postautoalias ${nexthop} ${sender} ${recipient} ${domain} ${sasl_username}
+```
+
+L'ordre des arguments est important : le bot lit `${domain}` (4ᵉ) et `${sasl_username}`
+(5ᵉ). `${sasl_username}` est l'**identité authentifiée** : c'est la seule source de
+confiance (l'en-tête `From` n'est jamais utilisé pour l'autorisation).
+
+### 7.3 Router l'adresse déclencheuse
+
+On route uniquement `alias@exemple.com` vers le transport du bot via `transport_maps`.
+
+`main.cf` :
+
+```ini
+transport_maps = hash:/etc/postfix/transport
+```
+
+`/etc/postfix/transport` :
+
+```
+alias@exemple.com   postautoalias:
+```
+
+```bash
+sudo postmap /etc/postfix/transport
+```
+
+> Important : `alias@exemple.com` ne doit **pas** être une entrée de `aliases` (sinon
+> elle serait réécrite par `virtual_alias_maps` avant d'atteindre le transport). Les
+> alias créés, eux, sont de simples local-parts aléatoires : ils ne collisionnent pas
+> avec l'adresse déclencheuse.
+
+### 7.4 Exiger l'authentification (submission)
+
+Les expéditeurs doivent passer par le port **submission (587)** authentifié. Vérifiez
+dans `master.cf` que le service `submission` a bien :
+
+```
+submission inet n - y - - smtpd
+  -o smtpd_sasl_auth_enable=yes
+  -o smtpd_tls_security_level=encrypt
+  -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+```
+
+C'est ce qui garantit que `${sasl_username}` est renseigné quand le mail arrive au bot.
+
+### 7.5 Recharger Postfix
+
+```bash
+sudo postfix check && sudo systemctl reload postfix
+```
+
+---
+
+## 8. Test de bout en bout
+
+Depuis un client mail **authentifié** comme `jean@exemple.com` (autorisé à l'étape 6),
+envoyez un message vide à `alias@exemple.com`.
+
+Résultat attendu :
+
+1. réception d'un mail de confirmation « Votre nouvel alias : `xxxxxxxx@exemple.com` » ;
+2. une ligne en base :
+
+```sql
+SELECT alias, destination, created_by, created_at FROM aliases ORDER BY id DESC LIMIT 1;
+SELECT at, outcome, sasl_user, alias FROM audit_log ORDER BY id DESC LIMIT 5;
+```
+
+3. l'alias fonctionne : un mail envoyé à `xxxxxxxx@exemple.com` est redirigé vers
+   `jean@exemple.com`.
+
+---
+
+## 9. Dépannage
+
+Les logs du bot (stderr) et des livraisons apparaissent dans le journal Postfix :
+
+```bash
+sudo journalctl -u postfix -f
+# ou
+sudo tail -f /var/log/mail.log
+```
+
+La table `audit_log` trace chaque tentative. Interprétation des codes de sortie
+(colonne `outcome`) :
+
+| Symptôme | Cause probable | Piste |
+|---|---|---|
+| `outcome = rejected_unauthenticated` | `${sasl_username}` vide | Le mail n'est pas passé par submission authentifié ; vérifier §7.4 |
+| `outcome = rejected_unauthorized` | identité absente/inactive dans `allowed_senders` | Ajouter l'adresse (§6) |
+| `outcome = rate_limited` | limite atteinte | Voir `rate_limits` (§5) et `audit_log.detail` (`scope/window`) |
+| `outcome = error` + rejet temporaire | base injoignable, domaine non géré | Vérifier le DSN, `managed_domains`, PostgreSQL |
+| Rien ne se passe | routage | Vérifier `transport_maps` + `postmap`, et que `alias@…` n'est pas dans `aliases` |
+
+Codes de sortie (vers Postfix) : `0` succès, `75` (EX_TEMPFAIL) → Postfix réessaie
+plus tard, `77` (EX_NOPERM) → rejet permanent (non authentifié, non autorisé, limite
+atteinte), `78` (EX_CONFIG) → config illisible/invalide.
+
+Test manuel du binaire (simule l'appel de Postfix) :
+
+```bash
+printf 'From: jean@exemple.com\r\nSubject: test\r\n\r\n' | \
+  sudo -u postautoalias /opt/postautoalias/bin/postautoalias \
+    "" "jean@exemple.com" "alias@exemple.com" "exemple.com" "jean@exemple.com"
+echo "exit=$?"
+```
+
+---
+
+## 10. Sécurité / durcissement
+
+- **Identité de confiance = SASL**, jamais l'en-tête `From` (anti-usurpation). Ne
+  routez l'adresse déclencheuse que depuis un flux authentifié.
+- **Deux rôles PostgreSQL** : Postfix n'a qu'un accès **lecture seule** à `aliases` ;
+  le mot de passe exposé dans `pgsql-aliases.cf` ne permet rien d'autre.
+- **Secrets** : `config.json` (`0640`, groupe `postautoalias`) et `pgsql-aliases.cf`
+  (`0640`, groupe `postfix`) ne sont jamais lisibles par tout le monde.
+- **Limites anti-abus** activées par défaut (§5) : elles bornent un compte autorisé
+  compromis et un flood global. Ajustez selon l'usage réel.
+- **Utilisateur dédié non privilégié** (`postautoalias`, `nologin`) pour l'exécution.
+- **TLS obligatoire** sur submission (`smtpd_tls_security_level=encrypt`) pour ne pas
+  exposer les identifiants SASL.
+
+---
+
+## 11. Mise à jour
+
+```bash
+cd postautoalias && git pull
+make build
+sudo install -o root -g root -m 0755 bin/postautoalias /opt/postautoalias/bin/postautoalias
+# pas de redémarrage de service : le prochain mail utilise déjà le nouveau binaire.
+```
+
+S'il y a de nouvelles migrations, appliquez-les avant de déployer le binaire :
+
+```bash
+psql "postgres://postautoalias:...@127.0.0.1/postautoalias" -f migrations/000X_xxx.sql
+```

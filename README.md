@@ -5,7 +5,8 @@ Bot Postfix de création automatique d'alias. Un expéditeur **authentifié (SAS
 unique qui redirige vers l'adresse de l'expéditeur, l'enregistre en PostgreSQL, et
 renvoie l'alias par mail de confirmation.
 
-Spécifications complètes : [`SPECIFICATIONS.md`](SPECIFICATIONS.md).
+- Spécifications complètes : [`SPECIFICATIONS.md`](SPECIFICATIONS.md)
+- Guide d'installation (PostgreSQL + Postfix pas à pas) : [`docs/INSTALLATION.md`](docs/INSTALLATION.md)
 
 ## Principes
 
