@@ -39,6 +39,7 @@ migrations/             schéma SQL
 # dépendances + build
 go mod download
 make build
+./bin/postautoalias --version    # postautoalias v1.0.0 (commit abc1234, built ...)
 
 # base de données
 createdb postautoalias

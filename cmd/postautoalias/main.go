@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,11 +30,51 @@ const (
 	requestTimeout    = 15 * time.Second
 )
 
+// Build information, injected at build time via:
+//
+//	-ldflags "-X main.version=... -X main.commit=... -X main.date=..."
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
 func main() {
 	os.Exit(run())
 }
 
+// versionString returns the human-readable version line. When the binary was
+// built without ldflags (e.g. `go install`), it falls back to the VCS revision
+// recorded by the Go toolchain.
+func versionString() string {
+	c := commit
+	if c == "none" {
+		if info, ok := debug.ReadBuildInfo(); ok {
+			for _, s := range info.Settings {
+				if s.Key == "vcs.revision" {
+					c = s.Value
+					if len(c) > 12 {
+						c = c[:12]
+					}
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("postautoalias %s (commit %s, built %s)", version, c, date)
+}
+
 func run() int {
+	// --version is the only flag; it must be checked before anything else so it
+	// works without a config or a database. Postfix always invokes the bot with
+	// its positional pipe arguments, never with this single flag.
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "-v", "-V", "-version", "--version", "version":
+			fmt.Println(versionString())
+			return exitcode.OK
+		}
+	}
+
 	configPath := os.Getenv("POSTAUTOALIAS_CONFIG")
 	if configPath == "" {
 		configPath = defaultConfigPath

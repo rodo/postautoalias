@@ -39,8 +39,13 @@ make build            # produit bin/postautoalias (statique, CGO désactivé)
 Vérifiez :
 
 ```bash
-file bin/postautoalias     # ... statically linked
+file bin/postautoalias            # ... statically linked
+./bin/postautoalias --version     # postautoalias <version> (commit ..., built ...)
 ```
+
+> La version est injectée au build (`git describe`). `make build VERSION=1.2.3`
+> permet de la forcer. Pratique pour tracer ce qui est déployé :
+> `/opt/postautoalias/bin/postautoalias --version`.
 
 ---
 
