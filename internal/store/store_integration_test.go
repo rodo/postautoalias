@@ -18,8 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/rquiedeville/postautoalias/internal/config"
-	"github.com/rquiedeville/postautoalias/internal/core"
+	"github.com/rodo/postautoalias/internal/config"
+	"github.com/rodo/postautoalias/internal/core"
 )
 
 const migrationPath = "../../migrations/0001_init.sql"

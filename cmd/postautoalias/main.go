@@ -16,11 +16,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/rquiedeville/postautoalias/internal/config"
-	"github.com/rquiedeville/postautoalias/internal/exitcode"
-	"github.com/rquiedeville/postautoalias/internal/handler"
-	"github.com/rquiedeville/postautoalias/internal/mailer"
-	"github.com/rquiedeville/postautoalias/internal/store"
+	"github.com/rodo/postautoalias/internal/config"
+	"github.com/rodo/postautoalias/internal/exitcode"
+	"github.com/rodo/postautoalias/internal/handler"
+	"github.com/rodo/postautoalias/internal/mailer"
+	"github.com/rodo/postautoalias/internal/store"
 )
 
 const (

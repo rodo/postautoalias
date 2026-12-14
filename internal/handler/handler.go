@@ -9,10 +9,10 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/rquiedeville/postautoalias/internal/config"
-	"github.com/rquiedeville/postautoalias/internal/core"
-	"github.com/rquiedeville/postautoalias/internal/exitcode"
-	"github.com/rquiedeville/postautoalias/internal/mailmsg"
+	"github.com/rodo/postautoalias/internal/config"
+	"github.com/rodo/postautoalias/internal/core"
+	"github.com/rodo/postautoalias/internal/exitcode"
+	"github.com/rodo/postautoalias/internal/mailmsg"
 )
 
 // Store is the persistence contract the handler needs.

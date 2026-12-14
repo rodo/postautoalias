@@ -12,10 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/rquiedeville/postautoalias/internal/alias"
-	"github.com/rquiedeville/postautoalias/internal/config"
-	"github.com/rquiedeville/postautoalias/internal/core"
-	"github.com/rquiedeville/postautoalias/internal/ratelimit"
+	"github.com/rodo/postautoalias/internal/alias"
+	"github.com/rodo/postautoalias/internal/config"
+	"github.com/rodo/postautoalias/internal/core"
+	"github.com/rodo/postautoalias/internal/ratelimit"
 )
 
 // uniqueViolation is the PostgreSQL SQLSTATE for a unique constraint violation.

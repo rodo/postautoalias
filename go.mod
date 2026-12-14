@@ -1,4 +1,4 @@
-module github.com/rquiedeville/postautoalias
+module github.com/rodo/postautoalias
 
 go 1.22
 

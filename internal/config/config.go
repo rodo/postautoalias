@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/rquiedeville/postautoalias/internal/ratelimit"
+	"github.com/rodo/postautoalias/internal/ratelimit"
 )
 
 const defaultCharset = "abcdefghijklmnopqrstuvwxyz0123456789"

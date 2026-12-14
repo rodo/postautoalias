@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/rquiedeville/postautoalias/internal/config"
-	"github.com/rquiedeville/postautoalias/internal/core"
-	"github.com/rquiedeville/postautoalias/internal/exitcode"
+	"github.com/rodo/postautoalias/internal/config"
+	"github.com/rodo/postautoalias/internal/core"
+	"github.com/rodo/postautoalias/internal/exitcode"
 )
 
 // --- fakes ---
