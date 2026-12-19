@@ -61,7 +61,9 @@ jobs:
 
       - name: Build binary to scan
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          # Pinned (Scorecard Pinned-Dependencies). Dependabot does not see
+          # versions in run: scripts: bump by hand, same version in ci.yml and release.yml.
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           # Binary mode scans the compiled program. It avoids govulncheck's
           # source-mode loader, which fails with newer Go toolchains until
           # golang.org/x/tools catches up ("internal error: ... without types").
