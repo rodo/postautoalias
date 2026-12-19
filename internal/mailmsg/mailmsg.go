@@ -40,9 +40,22 @@ func Parse(r io.Reader) (*Incoming, error) {
 		} else {
 			in.From = strings.TrimSpace(f)
 		}
-		in.From = clamp(in.From, maxFromLen)
+		in.From = Sanitize(in.From, maxFromLen)
 	}
 	return in, nil
+}
+
+// MaxAddrLen is the longest valid email address, in octets (RFC 5321
+// §4.5.3.1 path limit minus the angle brackets).
+const MaxAddrLen = 254
+
+// Sanitize makes an attacker-controlled header value safe to store: invalid
+// UTF-8 sequences are replaced by U+FFFD, then the result is truncated to
+// maxRunes runes. Raw mail headers may carry arbitrary bytes, and a non-UTF-8
+// value would make the audit INSERT fail on a UTF-8 database, silently losing
+// the audit record of an otherwise successful operation (CWE-176, CWE-778).
+func Sanitize(s string, maxRunes int) string {
+	return clamp(strings.ToValidUTF8(s, "\uFFFD"), maxRunes)
 }
 
 // clamp truncates s to at most maxRunes runes, on a rune boundary so the result

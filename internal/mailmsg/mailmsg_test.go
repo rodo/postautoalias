@@ -139,3 +139,31 @@ func TestBuildConfirmation(t *testing.T) {
 		t.Errorf("missing header/body separator:\n%s", msg)
 	}
 }
+
+func TestParseFromInvalidUTF8(t *testing.T) {
+	// Raw header bytes that are not UTF-8 must be replaced, otherwise the
+	// audit INSERT fails on a UTF-8 database and the record is lost (CWE-176).
+	raw := "From: bad\xff\xfeheader\r\n" +
+		"Subject: new\r\n" +
+		"\r\n"
+	in, err := Parse(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !utf8.ValidString(in.From) {
+		t.Errorf("From is not valid UTF-8: %q", in.From)
+	}
+	if !strings.HasPrefix(in.From, "bad") || !strings.HasSuffix(in.From, "header") {
+		t.Errorf("From = %q, want the valid parts kept", in.From)
+	}
+}
+
+func TestSanitize(t *testing.T) {
+	if got := Sanitize("ok@exemple.com", MaxAddrLen); got != "ok@exemple.com" {
+		t.Errorf("Sanitize changed a clean value: %q", got)
+	}
+	got := Sanitize(strings.Repeat("a\xff", 1000), 10)
+	if !utf8.ValidString(got) || utf8.RuneCountInString(got) != 10 {
+		t.Errorf("Sanitize = %q, want 10 valid runes", got)
+	}
+}
