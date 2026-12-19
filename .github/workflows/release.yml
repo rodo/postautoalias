@@ -74,7 +74,9 @@ jobs:
 
       - name: Vulnerability scan (release binary)
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          # Pinned (Scorecard Pinned-Dependencies). Dependabot does not see
+          # versions in run: scripts: bump by hand, same version in ci.yml and release.yml.
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck -mode=binary "dist/postautoalias_${VERSION}_linux_amd64"
 
       - name: Upload binaries to the release
