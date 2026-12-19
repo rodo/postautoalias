@@ -6,10 +6,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/rodo/postautoalias/internal/config"
 	"github.com/rodo/postautoalias/internal/core"
 	"github.com/rodo/postautoalias/internal/exitcode"
+	"github.com/rodo/postautoalias/internal/mailmsg"
 )
 
 // --- fakes ---
@@ -376,5 +378,40 @@ func TestHandleDestroyStoreErrorIsTempFail(t *testing.T) {
 
 	if code != exitcode.TempFail {
 		t.Errorf("code = %d, want %d", code, exitcode.TempFail)
+	}
+}
+
+func TestHandleDestroyOverlongTargetIsBounded(t *testing.T) {
+	store := &fakeStore{allowed: true}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	// Well past any valid address, and in a managed domain so only the length
+	// check can reject it (CWE-770).
+	huge := strings.Repeat("a", 10000) + "@exemple.com"
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "destroy "+huge))
+
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d", code, exitcode.OK)
+	}
+	if store.destroyCalls != 0 {
+		t.Errorf("store.DeactivateAlias must not be called for an over-long target, calls = %d", store.destroyCalls)
+	}
+	if store.lastOutcome() != core.OutcomeDestroyFailed || mailer.sent != 1 {
+		t.Errorf("over-long target -> error mail; outcome=%q sent=%d", store.lastOutcome(), mailer.sent)
+	}
+	if got := len(store.audits[len(store.audits)-1].Alias); got > mailmsg.MaxAddrLen {
+		t.Errorf("audited alias length = %d, want <= %d", got, mailmsg.MaxAddrLen)
+	}
+}
+
+func TestHandleDestroyInvalidUTF8TargetIsSanitized(t *testing.T) {
+	store := &fakeStore{allowed: true}
+	h := New(testConfig(), store, &fakeMailer{})
+
+	h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "destroy a\xff@nope.example"))
+
+	if a := store.audits[len(store.audits)-1].Alias; !utf8.ValidString(a) {
+		t.Errorf("audited alias is not valid UTF-8: %q", a)
 	}
 }

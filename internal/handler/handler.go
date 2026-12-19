@@ -179,9 +179,23 @@ func (h *Handler) handleNew(ctx context.Context, user, domain, fromHeader string
 func (h *Handler) handleDestroy(ctx context.Context, user, fromHeader, arg string) int {
 	target := strings.ToLower(strings.TrimSpace(arg))
 
+	// An over-long target can never be a valid address. Reject it before it is
+	// echoed anywhere, and bound what is echoed: the destroy path is not
+	// quota-guarded, so an unbounded target would let an authorized sender
+	// write arbitrarily large values to audit_log.alias and to the reply
+	// (CWE-770). Sanitize also replaces invalid UTF-8 from the raw Subject so
+	// the audit INSERT cannot fail on it (CWE-176).
+	if len(target) > mailmsg.MaxAddrLen {
+		shown := mailmsg.Sanitize(target, mailmsg.MaxAddrLen)
+		h.sendAndAudit(ctx, user, mailmsg.BuildError(h.cfg.Mail.BotFrom, user, "adresse d'alias invalide : "+shown+"…"),
+			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeDestroyFailed, Alias: shown, Detail: "invalid target: too long"})
+		return exitcode.OK
+	}
+	target = mailmsg.Sanitize(target, mailmsg.MaxAddrLen)
+
 	// Validate the target is a well-formed alias in a managed domain.
 	if d := mailmsg.DomainOf(target); d == "" || !h.cfg.ManagesDomain(d) {
-		h.sendAndAudit(ctx, user, mailmsg.BuildError(h.cfg.Mail.BotFrom, user, "adresse d'alias invalide : "+arg),
+		h.sendAndAudit(ctx, user, mailmsg.BuildError(h.cfg.Mail.BotFrom, user, "adresse d'alias invalide : "+target),
 			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeDestroyFailed, Alias: target, Detail: "invalid target"})
 		return exitcode.OK
 	}
