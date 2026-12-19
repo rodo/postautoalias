@@ -42,3 +42,24 @@ go vet ./...
 go test -race ./...
 govulncheck ./...     # 0 vulnérabilité atteignable
 ```
+
+### Releases (release-please)
+
+Les versions sont calculées automatiquement par
+[release-please](https://github.com/googleapis/release-please) à partir des
+messages de commit, qui doivent donc suivre les **Conventional Commits** :
+
+| Préfixe du commit | Effet sur la version | Section du CHANGELOG |
+|---|---|---|
+| `feat:` | mineure (1.2.0 → 1.3.0) | Features |
+| `fix:` | patch | Bug Fixes |
+| `sec:` | patch | Security |
+| `perf:`, `docs:` | patch | Performance, Documentation |
+| `refactor:`, `test:`, `ci:`, `chore:` | patch, non listés | — |
+| `feat!:` ou pied `BREAKING CHANGE:` | majeure | — |
+
+À chaque merge sur `main`, release-please ouvre ou met à jour une PR de release
+(`chore(main): release x.y.z`) avec la version suivante et le `CHANGELOG.md`.
+**Merger cette PR** crée le tag `vx.y.z` et la GitHub Release ; le workflow
+`Release` y attache alors les binaires `linux/amd64` et `linux/arm64` et
+`checksums.txt`. Ne plus créer de tag à la main.
