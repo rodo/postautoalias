@@ -12,6 +12,4 @@
 ### Documentation
 
 * document require_sasl restriction-class variant for the trigger ([b24cd42](https://github.com/rodo/postautoalias/commit/b24cd42d306627ff045fd97a6b3fbf9c37fa0796))
-* translate README and INSTALLATION to English ([0c55598](https://github.com/rodo/postautoalias/commit/0c555982688c362dded69d05bcba8176cdd811b4))
 * translate README and INSTALLATION to English ([69d88dd](https://github.com/rodo/postautoalias/commit/69d88dd35b5cab89905ee5bf3297cd2344abc087))
-* variante require_sasl pour verrouiller le déclencheur (FR + EN) ([f1c744e](https://github.com/rodo/postautoalias/commit/f1c744ef43783e2a5d8acb794fe61f93d98c7143))
