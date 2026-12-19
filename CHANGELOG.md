@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/rodo/postautoalias/compare/v1.2.1...v1.2.2) (2026-12-19)
+
+
+### Documentation
+
+* add a security policy ([#27](https://github.com/rodo/postautoalias/issues/27)) ([9b9063a](https://github.com/rodo/postautoalias/commit/9b9063ac2b6febd2e4b5286c6e5f18f525269e58))
+
 ## [1.2.1](https://github.com/rodo/postautoalias/compare/v1.2.0...v1.2.1) (2026-12-19)
 
 
