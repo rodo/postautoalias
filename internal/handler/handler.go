@@ -136,9 +136,22 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeError, Detail: "unmanaged domain: " + domain})
 		return exitcode.NoPerm
 	}
+	h.trace.Printf("domain: %q is managed", domain)
+
+	// 2b. The alias domain must be the SASL identity's own domain. managed_domains
+	// is instance-wide, so without this check an allowed user of one domain could
+	// write to another managed domain's trigger and mint aliases there that
+	// forward to their own mailbox (CWE-863). An identity without a domain part
+	// is refused too: it cannot be an alias destination anyway. Logged to the
+	// mail log, like an unauthorized sender, so operators see the attempt.
+	if userDomain := mailmsg.DomainOf(user); domain != userDomain {
+		h.trace.Printf("domain: REJECT %q is not the SASL identity's domain %q", domain, userDomain)
+		h.logf("rejected cross-domain request: client=%s sasl=%q domain=%q", client, user, domain)
+		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeError, Detail: "cross-domain request: " + domain})
+		return exitcode.NoPerm
+	}
 
 	// 3. Sender must be authorized. Below this point, replies are allowed.
-	h.trace.Printf("domain: %q is managed", domain)
 	allowed, err := h.store.IsAllowed(ctx, user)
 	if err != nil {
 		h.trace.Printf("auth: allowed_senders lookup failed: %v", err)
