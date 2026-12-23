@@ -56,6 +56,32 @@ jobs:
       - name: Test
         run: go test -count=1 ./...
 
+      # Native Go fuzzing, run only here (not on every PR) and bounded in time:
+      # each Fuzz* target of each package gets FUZZTIME. The seed corpus is
+      # already replayed by the plain `go test` above and in ci.yml. A failure
+      # stops the release before any binary is uploaded; the failing input is
+      # printed below so it can be committed under testdata/fuzz/ as a
+      # regression test.
+      - name: Fuzz (time-bounded)
+        timeout-minutes: 15
+        env:
+          FUZZTIME: 60s
+        run: |
+          set -euo pipefail
+          for pkg in $(go list ./...); do
+            for target in $(go test -list '^Fuzz' "$pkg" | grep '^Fuzz' || true); do
+              echo "::group::$pkg $target ($FUZZTIME)"
+              if ! go test "$pkg" -run='^$' -fuzz="^${target}\$" -fuzztime="$FUZZTIME"; then
+                echo "::endgroup::"
+                echo "::error::fuzz target $target in $pkg failed"
+                dir="$(go list -f '{{.Dir}}' "$pkg")/testdata/fuzz/$target"
+                [ -d "$dir" ] && for f in "$dir"/*; do echo "--- $f"; cat "$f"; done
+                exit 1
+              fi
+              echo "::endgroup::"
+            done
+          done
+
       - name: Build static binaries
         run: |
           mkdir -p dist
