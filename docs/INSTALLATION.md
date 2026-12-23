@@ -136,8 +136,15 @@ sudo install -D -o root -g root -m 0755 bin/postautoalias /opt/postautoalias/bin
 ## 5. Bot configuration
 
 The bot reads its configuration from **`/etc/postautoalias/config.json`** (default
-path). The Postfix `pipe` transport does not make it easy to pass an environment
-variable: keep this default path.
+path). To use another file, put `--config PATH` first on the command line, e.g. in
+the `argv` of `master.cf` (§7.2), since the Postfix `pipe` transport does not make it
+easy to pass an environment variable:
+
+```
+  argv=/opt/postautoalias/bin/postautoalias --config /etc/postautoalias/other.json ${nexthop} ...
+```
+
+Precedence: `--config`, then `POSTAUTOALIAS_CONFIG`, then the default path.
 
 ```bash
 sudo install -d -o root -g postautoalias -m 0750 /etc/postautoalias

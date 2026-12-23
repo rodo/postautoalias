@@ -15,6 +15,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -66,13 +67,43 @@ func versionString() string {
 	return fmt.Sprintf("postautoalias %s (commit %s, built %s, %s)", version, c, date, runtime.Version())
 }
 
-// configPath returns the config file location: $POSTAUTOALIAS_CONFIG, or the
-// default path.
-func configPath() string {
+// configPath returns the config file location: the --config flag if given,
+// else $POSTAUTOALIAS_CONFIG, else the default path.
+func configPath(flag string) string {
+	if flag != "" {
+		return flag
+	}
 	if p := os.Getenv("POSTAUTOALIAS_CONFIG"); p != "" {
 		return p
 	}
 	return defaultConfigPath
+}
+
+// parseConfigFlag strips a leading `--config PATH` / `--config=PATH` (also
+// with a single dash) from args. It returns the path ("" when absent) and the
+// remaining arguments. Only the leading position is inspected: Postfix's
+// positional pipe arguments that follow are never parsed as flags.
+func parseConfigFlag(args []string) (path string, rest []string, err error) {
+	if len(args) == 0 {
+		return "", args, nil
+	}
+	a := args[0]
+	for _, name := range []string{"--config", "-config"} {
+		switch {
+		case a == name:
+			if len(args) < 2 || args[1] == "" {
+				return "", nil, fmt.Errorf("%s requires a file path", name)
+			}
+			return args[1], args[2:], nil
+		case strings.HasPrefix(a, name+"="):
+			p := strings.TrimPrefix(a, name+"=")
+			if p == "" {
+				return "", nil, fmt.Errorf("%s requires a file path", name)
+			}
+			return p, args[1:], nil
+		}
+	}
+	return "", args, nil
 }
 
 // check verifies that the config file at path loads and validates, and that
@@ -102,29 +133,37 @@ func check(ctx context.Context, path string, out, errOut io.Writer) int {
 }
 
 func run() int {
-	// --version and --check are the only flags; they must be checked before
-	// anything else. Postfix always invokes the bot with its positional pipe
-	// arguments, never with one of these single flags.
-	if len(os.Args) == 2 {
-		switch os.Args[1] {
+	// An optional leading --config PATH selects the config file; it may precede
+	// --version, --check or the Postfix pipe arguments (e.g. in master.cf).
+	cfgFlag, args, err := parseConfigFlag(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "postautoalias:", err)
+		return exitcode.Usage
+	}
+	cfgPath := configPath(cfgFlag)
+
+	// --version and --check must be checked before anything else. Postfix
+	// always invokes the bot with its positional pipe arguments, never with one
+	// of these single flags.
+	if len(args) == 1 {
+		switch args[0] {
 		case "-v", "-V", "-version", "--version", "version":
 			fmt.Println(versionString())
 			return exitcode.OK
 		case "-check", "--check", "check":
 			ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 			defer cancel()
-			return check(ctx, configPath(), os.Stdout, os.Stderr)
+			return check(ctx, cfgPath, os.Stdout, os.Stderr)
 		}
 	}
 
-	cfg, err := config.Load(configPath())
+	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "postautoalias:", err)
 		return exitcode.Config
 	}
 
 	// Postfix pipe argv: nexthop sender recipient domain sasl_username client_address.
-	args := os.Args[1:]
 	var in handler.Input
 	if len(args) >= 4 {
 		in.Domain = args[3]

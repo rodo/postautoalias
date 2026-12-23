@@ -64,8 +64,13 @@ cp config.example.json /etc/postautoalias/config.json   # then edit
 ./bin/postautoalias --check    # config loads + database reachable (exit 0, 78 or 69)
 ```
 
-The bot reads its config from `POSTAUTOALIAS_CONFIG` (default:
-`/etc/postautoalias/config.json`).
+The bot reads its config from the file given by a leading `--config PATH`
+(or `--config=PATH`), else `POSTAUTOALIAS_CONFIG`, else
+`/etc/postautoalias/config.json`:
+
+```bash
+./bin/postautoalias --config ./config.json --check
+```
 
 ## Tests
 

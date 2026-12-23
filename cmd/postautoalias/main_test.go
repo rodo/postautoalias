@@ -61,3 +61,53 @@ func TestCheckUnreachableDatabase(t *testing.T) {
 		t.Fatalf("password leaked: out=%q errOut=%q", out, errOut)
 	}
 }
+
+func TestParseConfigFlag(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantPath string
+		wantRest []string
+		wantErr  bool
+	}{
+		{"none", []string{"nh", "s", "r", "d", "u"}, "", []string{"nh", "s", "r", "d", "u"}, false},
+		{"empty", nil, "", nil, false},
+		{"separate", []string{"--config", "/x.json", "--check"}, "/x.json", []string{"--check"}, false},
+		{"equals", []string{"--config=/x.json", "nh", "s"}, "/x.json", []string{"nh", "s"}, false},
+		{"single dash", []string{"-config", "/x.json"}, "/x.json", []string{}, false},
+		{"single dash equals", []string{"-config=/x.json"}, "/x.json", []string{}, false},
+		{"missing value", []string{"--config"}, "", nil, true},
+		{"empty value", []string{"--config="}, "", nil, true},
+		{"empty separate value", []string{"--config", ""}, "", nil, true},
+		{"not leading", []string{"nh", "--config", "/x.json"}, "", []string{"nh", "--config", "/x.json"}, false},
+		{"prefix only", []string{"--configx"}, "", []string{"--configx"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, rest, err := parseConfigFlag(tt.args)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if path != tt.wantPath {
+				t.Fatalf("path = %q, want %q", path, tt.wantPath)
+			}
+			if strings.Join(rest, "|") != strings.Join(tt.wantRest, "|") || len(rest) != len(tt.wantRest) {
+				t.Fatalf("rest = %q, want %q", rest, tt.wantRest)
+			}
+		})
+	}
+}
+
+func TestConfigPathPrecedence(t *testing.T) {
+	t.Setenv("POSTAUTOALIAS_CONFIG", "/env.json")
+	if got := configPath("/flag.json"); got != "/flag.json" {
+		t.Fatalf("flag should win, got %q", got)
+	}
+	if got := configPath(""); got != "/env.json" {
+		t.Fatalf("env should apply, got %q", got)
+	}
+	t.Setenv("POSTAUTOALIAS_CONFIG", "")
+	if got := configPath(""); got != defaultConfigPath {
+		t.Fatalf("default expected, got %q", got)
+	}
+}

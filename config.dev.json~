@@ -1,6 +1,6 @@
 {
   "database": {
-    "dsn": "postgres://postautoalias@127.0.0.1/postautoalias"
+      "dsn": "postgres://rodos@127.0.0.1:5436/postautoalias"
   },
   "alias": {
     "length": 8,
