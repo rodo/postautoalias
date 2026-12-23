@@ -111,3 +111,16 @@ func TestConfigPathPrecedence(t *testing.T) {
 		t.Fatalf("default expected, got %q", got)
 	}
 }
+
+func TestCheckWordModeReportsWordlist(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	body := `{"database":{"dsn":"postgres://u@127.0.0.1:1/db?connect_timeout=2"},"alias":{"mode":"word"},` +
+		`"mail":{"bot_from":"bot@exemple.com"},"managed_domains":["exemple.com"]}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ := runCheck(t, p)
+	if !strings.Contains(out, "wordlist: OK (") {
+		t.Fatalf("out = %q, want a wordlist OK line", out)
+	}
+}

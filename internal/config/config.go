@@ -15,6 +15,16 @@ import (
 
 const defaultCharset = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+// Alias generation modes (alias.mode).
+const (
+	// ModeRandom builds an opaque local-part from alias.charset (default).
+	ModeRandom = "random"
+	// ModeWord builds a readable local-part from the sender's login and the
+	// embedded word list, e.g. jean-pomme-radis or jean-pomme-42; it falls
+	// back to ModeRandom after alias.max_attempts collisions.
+	ModeWord = "word"
+)
+
 // Default anti-abuse limits applied when a rate-limit scope is omitted. They
 // match the documented defaults (INSTALLATION.md §5). Leaving the section out
 // must not silently disable the limits; to intentionally run a scope unlimited,
@@ -30,6 +40,7 @@ type Config struct {
 		DSN string `json:"dsn"`
 	} `json:"database"`
 	Alias struct {
+		Mode        string `json:"mode"`
 		Length      int    `json:"length"`
 		Charset     string `json:"charset"`
 		MaxAttempts int    `json:"max_attempts"`
@@ -65,6 +76,9 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) applyDefaults() {
+	if c.Alias.Mode == "" {
+		c.Alias.Mode = ModeRandom
+	}
 	if c.Alias.Length == 0 {
 		c.Alias.Length = 8
 	}
@@ -101,6 +115,8 @@ func (c *Config) Validate() error {
 		return errors.New("config: alias.charset must contain at least 2 characters")
 	case c.Alias.Length <= 0:
 		return errors.New("config: alias.length must be > 0")
+	case c.Alias.Mode != ModeRandom && c.Alias.Mode != ModeWord:
+		return fmt.Errorf("config: alias.mode must be %q or %q, got %q", ModeRandom, ModeWord, c.Alias.Mode)
 	}
 	return nil
 }

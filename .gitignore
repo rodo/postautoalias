@@ -14,3 +14,6 @@ config.dev.json
 
 # Editor backups
 *~
+
+# Custom word list copied by `make build WORDS=...`
+/internal/wordlist/custom.txt

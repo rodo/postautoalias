@@ -16,6 +16,7 @@ import (
 	"github.com/rodo/postautoalias/internal/config"
 	"github.com/rodo/postautoalias/internal/core"
 	"github.com/rodo/postautoalias/internal/ratelimit"
+	"github.com/rodo/postautoalias/internal/wordlist"
 )
 
 // uniqueViolation is the PostgreSQL SQLSTATE for a unique constraint violation.
@@ -104,8 +105,14 @@ func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain 
 
 	const insert = `INSERT INTO aliases (alias, destination, domain, created_by)
 	                VALUES ($1, $2, $3, $4)`
-	for attempt := 0; attempt < s.cfg.Alias.MaxAttempts; attempt++ {
-		local, err := alias.Generate(s.cfg.Alias.Length, s.cfg.Alias.Charset)
+	// In word mode, max_attempts readable candidates are tried first, then
+	// max_attempts opaque random ones.
+	attempts := s.cfg.Alias.MaxAttempts
+	if s.cfg.Alias.Mode == config.ModeWord {
+		attempts *= 2
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		local, err := s.candidate(attempt, createdBy)
 		if err != nil {
 			return "", fmt.Errorf("store: generate: %w", err)
 		}
@@ -137,6 +144,24 @@ func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain 
 		return "", fmt.Errorf("store: insert: %w", err)
 	}
 	return "", core.ErrExhausted
+}
+
+// candidate returns the local-part to try at the given attempt. In word mode,
+// the first max_attempts candidates are readable (<login>-<word>-<word|NN>);
+// after that, or when the login yields no usable prefix, it falls back to the
+// opaque random generator.
+func (s *Store) candidate(attempt int, createdBy string) (string, error) {
+	if s.cfg.Alias.Mode == config.ModeWord && attempt < s.cfg.Alias.MaxAttempts {
+		words, err := wordlist.Words()
+		if err != nil {
+			return "", err
+		}
+		local, err := alias.Readable(createdBy, words)
+		if !errors.Is(err, alias.ErrNoPrefix) {
+			return local, err
+		}
+	}
+	return alias.Generate(s.cfg.Alias.Length, s.cfg.Alias.Charset)
 }
 
 // DeactivateAlias implements the 'destroy' command: it sets active = FALSE for

@@ -1,0 +1,35 @@
+# Words removed from the generated French word list (one per line, ASCII-folded).
+# They would make an alias rude, hurtful, sensitive or odd once glued to a name.
+
+# vulgar / sexual / bodily
+anus baise baiser bite bordel branle caca catin chieur cocu coit con cul derche
+ducon etron excite extase fesse fessee fion foutre garce gigolo gland gouine
+harem libido luxure merde nichon nudite orgie pede penis pet pipe pipi pisse
+porno puceau putain pute rot salaud salope sexe sperme string suceur tapin
+teton uterus vagin verge zizi vomi morve crotte bouse fiente urine verole
+gay homo hetero obsede voyeur coquin
+# insults / demeaning / physical traits
+abruti ahuri batard bete betise bossu borgne bougre cecite chauve clodo cretin
+damne debile dingue faible fou goujat gonze gros gueux idiot ingrat jaloux lache
+laid larbin loser maigre malade maudit minus mou muet muette mutile nabot naze
+nigaud nain nul plouc pouf pourri prolo rustre sot vieux vioque mec meuf keuf
+lardu bavard
+# ethnic / national / religious / political
+arabe basque belge bicot black boche breton cubain danois fritz gitan grec
+hebreu hindou indien juif latin masai negre negro rital ricain romain russe
+serbe suisse turc yankee squaw christ jesus islam coran bible rabbi rabbin
+hostie sabbat dieu diable demon athee paien vaudou nazi fuhrer reich duce
+stalag ghetto soviet putsch
+# death / violence / disease / drugs
+agonie angine asthme bombe cancer came coke crime deal dealer deces defunt
+deuil dope drogue gale hernie junkie kif lepre martyr mort mortel noyade noye
+opium otage pendu peste poison prurit sida shit speed tombe tueur tueuse
+tuerie tumeur typhus ulcere verrue viol
+# first names / proper nouns
+elysee jenny judas jules louis marie pascal robert thomas untel
+# verbs, adverbs, numbers, abbreviations, function-like words
+aller avoir boire dire etre jeter lancer lever manger noyer parler porter
+ranger revoir savoir sortir vivre dedans dehors dessus devant envers mieux
+moins plus pis pour par contre non peu rien tout tard quant mais insu trente
+onze cent der mlle mme com die nan man leu los rai ais are ana ave ben bey ace
+min mac max sir rex tac lutz lacs

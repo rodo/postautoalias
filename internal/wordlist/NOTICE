@@ -1,0 +1,7 @@
+fr.txt is derived from Lexique 3.83 (http://www.lexique.org) by Boris New,
+Christophe Pallier et al., licensed under Creative Commons Attribution-ShareAlike
+4.0 International (CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+
+Changes: kept common nouns of 3-6 letters (lemma, not plural, frequency >= 3
+per million), accents removed, some words excluded. fr.txt is distributed under
+CC BY-SA 4.0. It is regenerated with scripts/wordlist/gen.py.
