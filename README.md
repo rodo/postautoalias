@@ -72,6 +72,9 @@ The bot reads its config from the file given by a leading `--config PATH`
 ./bin/postautoalias --config ./config.json --check
 ```
 
+For debugging, a leading `--verbose` prints every processing step on stderr
+(see `docs/INSTALLATION.md` §8).
+
 ## Tests
 
 ```bash

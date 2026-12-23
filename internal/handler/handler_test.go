@@ -12,6 +12,7 @@ import (
 	"github.com/rodo/postautoalias/internal/core"
 	"github.com/rodo/postautoalias/internal/exitcode"
 	"github.com/rodo/postautoalias/internal/mailmsg"
+	"github.com/rodo/postautoalias/internal/trace"
 )
 
 // --- fakes ---
@@ -249,6 +250,50 @@ func TestHandleNew(t *testing.T) {
 	if last := store.audits[len(store.audits)-1]; last.Alias == "" {
 		t.Error("created audit entry should record the alias")
 	}
+}
+
+func TestHandleTraceNew(t *testing.T) {
+	store := &fakeStore{allowed: true, createFn: okCreate("")}
+	h := New(testConfig(), store, &fakeMailer{})
+	var buf bytes.Buffer
+	h.SetTrace(trace.To(&buf))
+
+	h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new"))
+
+	out := buf.String()
+	for _, want := range []string{
+		"message: parsed",
+		`identity: sasl_username="jean@exemple.com"`,
+		`domain: "exemple.com" is managed`,
+		`auth: "jean@exemple.com" is allowed`,
+		"-> new",
+		"new: created ",
+		"mail: sending ",
+		"mail: sent",
+		"audit: recorded outcome=created",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("trace lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestHandleTraceReject(t *testing.T) {
+	h := New(testConfig(), &fakeStore{allowed: false}, &fakeMailer{})
+	h.logw = nil
+	var buf bytes.Buffer
+	h.SetTrace(trace.To(&buf))
+
+	h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new"))
+
+	if !strings.Contains(buf.String(), "auth: REJECT") {
+		t.Errorf("trace lacks the rejection:\n%s", buf.String())
+	}
+}
+
+func TestHandleNoTraceByDefault(t *testing.T) {
+	h := New(testConfig(), &fakeStore{allowed: true, createFn: okCreate("")}, &fakeMailer{})
+	h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "new")) // must not panic
 }
 
 func TestHandleNewCaseInsensitive(t *testing.T) {

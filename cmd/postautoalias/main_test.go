@@ -62,7 +62,7 @@ func TestCheckUnreachableDatabase(t *testing.T) {
 	}
 }
 
-func TestParseConfigFlag(t *testing.T) {
+func TestParseFlagsConfig(t *testing.T) {
 	tests := []struct {
 		name     string
 		args     []string
@@ -84,7 +84,8 @@ func TestParseConfigFlag(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path, rest, err := parseConfigFlag(tt.args)
+			opts, rest, err := parseFlags(tt.args)
+			path := opts.configPath
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -122,5 +123,31 @@ func TestCheckWordModeReportsWordlist(t *testing.T) {
 	_, out, _ := runCheck(t, p)
 	if !strings.Contains(out, "wordlist: OK (") {
 		t.Fatalf("out = %q, want a wordlist OK line", out)
+	}
+}
+
+func TestParseFlagsVerbose(t *testing.T) {
+	tests := []struct {
+		args        []string
+		wantVerbose bool
+		wantPath    string
+		wantRest    []string
+	}{
+		{[]string{"--verbose", "nh", "s"}, true, "", []string{"nh", "s"}},
+		{[]string{"-verbose"}, true, "", []string{}},
+		{[]string{"--verbose", "--config", "/x.json", "nh"}, true, "/x.json", []string{"nh"}},
+		{[]string{"--config=/x.json", "--verbose", "--check"}, true, "/x.json", []string{"--check"}},
+		{[]string{"nh", "--verbose"}, false, "", []string{"nh", "--verbose"}},
+	}
+	for _, tt := range tests {
+		opts, rest, err := parseFlags(tt.args)
+		if err != nil {
+			t.Fatalf("parseFlags(%q): %v", tt.args, err)
+		}
+		if opts.verbose != tt.wantVerbose || opts.configPath != tt.wantPath ||
+			strings.Join(rest, "|") != strings.Join(tt.wantRest, "|") {
+			t.Errorf("parseFlags(%q) = %+v %q, want verbose=%v path=%q rest=%q",
+				tt.args, opts, rest, tt.wantVerbose, tt.wantPath, tt.wantRest)
+		}
 	}
 }

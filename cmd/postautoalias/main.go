@@ -25,6 +25,7 @@ import (
 	"github.com/rodo/postautoalias/internal/handler"
 	"github.com/rodo/postautoalias/internal/mailer"
 	"github.com/rodo/postautoalias/internal/store"
+	"github.com/rodo/postautoalias/internal/trace"
 	"github.com/rodo/postautoalias/internal/wordlist"
 )
 
@@ -80,31 +81,42 @@ func configPath(flag string) string {
 	return defaultConfigPath
 }
 
-// parseConfigFlag strips a leading `--config PATH` / `--config=PATH` (also
-// with a single dash) from args. It returns the path ("" when absent) and the
-// remaining arguments. Only the leading position is inspected: Postfix's
-// positional pipe arguments that follow are never parsed as flags.
-func parseConfigFlag(args []string) (path string, rest []string, err error) {
-	if len(args) == 0 {
-		return "", args, nil
-	}
-	a := args[0]
-	for _, name := range []string{"--config", "-config"} {
+// options holds the leading flags.
+type options struct {
+	configPath string // --config PATH ("" when absent)
+	verbose    bool   // --verbose: trace every step on stderr
+}
+
+// parseFlags strips the leading flags from args: `--config PATH` /
+// `--config=PATH` and `--verbose`, in any order, each also accepted with a
+// single dash. It returns them and the remaining arguments. Parsing stops at
+// the first other argument, so Postfix's positional pipe arguments that follow
+// are never parsed as flags.
+func parseFlags(args []string) (opts options, rest []string, err error) {
+	for len(args) > 0 {
+		a := args[0]
 		switch {
-		case a == name:
+		case a == "--verbose" || a == "-verbose":
+			opts.verbose = true
+			args = args[1:]
+		case a == "--config" || a == "-config":
 			if len(args) < 2 || args[1] == "" {
-				return "", nil, fmt.Errorf("%s requires a file path", name)
+				return options{}, nil, fmt.Errorf("%s requires a file path", a)
 			}
-			return args[1], args[2:], nil
-		case strings.HasPrefix(a, name+"="):
-			p := strings.TrimPrefix(a, name+"=")
+			opts.configPath = args[1]
+			args = args[2:]
+		case strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config="):
+			name, p, _ := strings.Cut(a, "=")
 			if p == "" {
-				return "", nil, fmt.Errorf("%s requires a file path", name)
+				return options{}, nil, fmt.Errorf("%s requires a file path", name)
 			}
-			return p, args[1:], nil
+			opts.configPath = p
+			args = args[1:]
+		default:
+			return opts, args, nil
 		}
 	}
-	return "", args, nil
+	return opts, args, nil
 }
 
 // check verifies that the config file at path loads and validates, and that
@@ -145,12 +157,12 @@ func check(ctx context.Context, path string, out, errOut io.Writer) int {
 func run() int {
 	// An optional leading --config PATH selects the config file; it may precede
 	// --version, --check or the Postfix pipe arguments (e.g. in master.cf).
-	cfgFlag, args, err := parseConfigFlag(os.Args[1:])
+	opts, args, err := parseFlags(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "postautoalias:", err)
 		return exitcode.Usage
 	}
-	cfgPath := configPath(cfgFlag)
+	cfgPath := configPath(opts.configPath)
 
 	// --version and --check must be checked before anything else. Postfix
 	// always invokes the bot with its positional pipe arguments, never with one
@@ -167,11 +179,27 @@ func run() int {
 		}
 	}
 
+	var tr trace.Func
+	if opts.verbose {
+		tr = trace.To(os.Stderr)
+		tr.Printf("start: %s", versionString())
+	}
+	code := serve(cfgPath, args, tr)
+	tr.Printf("exit: %d (%s)", code, exitcode.Name(code))
+	return code
+}
+
+// serve handles one Postfix pipe invocation: args are the positional pipe
+// arguments, the message is read on stdin. tr traces every step (nil: off).
+func serve(cfgPath string, args []string, tr trace.Func) int {
+	tr.Printf("config: loading %s", cfgPath)
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
+		tr.Printf("config: FAILED: %v", err)
 		fmt.Fprintln(os.Stderr, "postautoalias:", err)
 		return exitcode.Config
 	}
+	tr.Printf("config: OK, alias.mode=%s managed_domains=%q", cfg.Alias.Mode, cfg.ManagedDomains)
 
 	// Postfix pipe argv: nexthop sender recipient domain sasl_username client_address.
 	var in handler.Input
@@ -184,6 +212,8 @@ func run() int {
 	if len(args) >= 6 {
 		in.ClientAddr = args[5]
 	}
+	tr.Printf("args: %d positional %q -> domain=%q sasl_username=%q client_address=%q",
+		len(args), args, in.Domain, in.SASLUser, in.ClientAddr)
 
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxMessageBytes))
 	if err != nil {
@@ -194,23 +224,32 @@ func run() int {
 	// pipe; if we exit without consuming it, Postfix's write fails with EPIPE
 	// and it treats the delivery as failed — retrying and recreating the alias,
 	// which burns the sender/global creation quota (CWE-400).
-	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+	drained, err := io.Copy(io.Discard, os.Stdin)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "postautoalias: drain stdin:", err)
 		return exitcode.TempFail
 	}
 	in.Raw = raw
+	tr.Printf("stdin: read %d bytes (cap %d), %d bytes past the cap discarded", len(raw), maxMessageBytes, drained)
 
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
 	pool, err := pgxpool.New(ctx, cfg.Database.DSN)
 	if err != nil {
+		tr.Printf("db: invalid DSN: %v", err)
 		fmt.Fprintln(os.Stderr, "postautoalias: db:", err)
 		return exitcode.TempFail
 	}
 	defer pool.Close()
+	// Never print the DSN: it may carry a password.
+	cc := pool.Config().ConnConfig
+	tr.Printf("db: pool for %s@%s:%d/%s (connects on first query)", cc.User, cc.Host, cc.Port, cc.Database)
 
-	h := handler.New(cfg, store.New(pool, cfg), mailer.NewSendmail())
+	st := store.New(pool, cfg)
+	st.SetTrace(tr)
+	h := handler.New(cfg, st, mailer.NewSendmail())
+	h.SetTrace(tr)
 	// Send operational rejection logs to syslog (mail facility) so they land in
 	// the mail log as clean, standalone lines for fail2ban — independent of how
 	// Postfix captures the pipe command's stderr. Fall back to stderr on failure.
