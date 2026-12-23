@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/rodo/postautoalias/compare/v1.3.0...v1.3.1) (2026-12-23)
+
+
+### Security
+
+* restrict alias creation to the SASL identity's own domain (CWE-863) ([#41](https://github.com/rodo/postautoalias/issues/41)) ([fc47ae7](https://github.com/rodo/postautoalias/commit/fc47ae7b70ac887cbbc2bed58cf72427f8b04f07))
+
 ## [1.3.0](https://github.com/rodo/postautoalias/compare/v1.2.2...v1.3.0) (2026-12-23)
 
 
