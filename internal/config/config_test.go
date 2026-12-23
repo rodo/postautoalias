@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,6 +35,23 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	}
 	if c.Alias.Charset != defaultCharset {
 		t.Errorf("default charset = %q, want %q", c.Alias.Charset, defaultCharset)
+	}
+	if c.Alias.Mode != ModeRandom {
+		t.Errorf("default mode = %q, want %q", c.Alias.Mode, ModeRandom)
+	}
+}
+
+func TestLoadAliasMode(t *testing.T) {
+	base := `{"database": {"dsn": "d"}, "mail": {"bot_from": "b@x"}, "managed_domains": ["x"], "alias": {"mode": %q}}`
+	c, err := Load(writeTemp(t, fmt.Sprintf(base, ModeWord)))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Alias.Mode != ModeWord {
+		t.Errorf("mode = %q, want %q", c.Alias.Mode, ModeWord)
+	}
+	if _, err := Load(writeTemp(t, fmt.Sprintf(base, "fancy"))); err == nil {
+		t.Error("expected error for unknown alias.mode")
 	}
 }
 

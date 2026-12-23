@@ -39,7 +39,7 @@ alias maps PostgreSQL) pour router le courrier entrant vers les adresses réelle
 |---|---|
 | Intégration Postfix | **Transport pipe / alias** : un mail vers une adresse dédiée déclenche le bot en temps réel |
 | Déclenchement | Mail envoyé à une adresse déclencheuse (ex. `alias@<domaine>`) |
-| Génération de l'alias | **Aléatoire pur** : localpart opaque (ex. `a1b2c3d4@domaine`) |
+| Génération de l'alias | `alias.mode` : **`random`** (défaut, localpart opaque, ex. `a1b2c3d4@domaine`) ou **`word`** (lisible, ex. `jean-pomme-radis@domaine`, voir §12.1) |
 | Cible de l'alias | **Adresse From** de l'expéditeur (chaque alias appartient à son créateur) |
 | Backend de stockage | **PostgreSQL** (lu par Postfix via `pgsql` maps + par le bot) |
 | Unicité | Contrainte `UNIQUE` sur l'alias ; impossible de créer deux fois le même |
@@ -398,6 +398,33 @@ if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.Code == "23505" {
 
 ## 12. Configuration du bot
 
+### 12.1 Alias lisibles (`alias.mode = "word"`)
+
+L'alias est construit à partir de l'identité SASL et d'une liste de mots embarquée
+dans le binaire. Le générateur (CSPRNG) choisit au hasard l'une des deux formes :
+
+- `<préfixe>-<mot>-<mot>` (ex. `jean-pomme-radis`) ;
+- `<préfixe>-<mot>-<NN>`, NN de `00` à `99` (ex. `jean-pomme-42`).
+
+Le **préfixe** est la partie gauche de l'identité SASL, coupée au premier `+`, en
+minuscules, réduite à `[a-z0-9._-]` (sans point en tête, en fin ni doublé) et tronquée
+pour que la partie locale ne dépasse jamais 64 caractères.
+
+La **liste par défaut** (`internal/wordlist/fr.txt`, ~2 800 mots) contient des noms
+communs français de 3 à 6 lettres sans accent, tirés de Lexique 3.83 (CC BY-SA 4.0),
+hors mots vulgaires ou sensibles ; elle est régénérable avec `scripts/wordlist/gen.py`.
+Une autre liste peut être embarquée à la compilation : `make build WORDS=liste.txt`
+(un mot par ligne, 3 à 6 lettres `a-z`).
+
+**Collisions** : `max_attempts` alias lisibles sont essayés, puis `max_attempts` alias
+aléatoires (mode `random`). Une identité sans préfixe utilisable passe directement en
+aléatoire.
+
+> Ce mode **révèle l'identité** de l'expéditeur dans l'alias et réduit l'espace des
+> possibles (~8 millions d'alias par utilisateur avec la liste par défaut, contre
+> 36⁸ ≈ 2,8·10¹² en aléatoire) : un tiers qui connaît un alias peut en deviner
+> d'autres plus facilement.
+
 Fichier de config **JSON** (ex. `/etc/postautoalias/config.json`). Le format JSON est
 choisi volontairement : il est pris en charge par la stdlib Go (`encoding/json`), ce
 qui évite d'ajouter une dépendance de parsing et préserve la promesse « une seule
@@ -405,7 +432,7 @@ dépendance externe (le driver PostgreSQL) ». Voir `config.example.json`.
 ```json
 {
   "database": { "dsn": "postgres://postautoalias@127.0.0.1/postautoalias" },
-  "alias": { "length": 8, "charset": "abcdefghijklmnopqrstuvwxyz0123456789", "max_attempts": 5 },
+  "alias": { "mode": "random", "length": 8, "charset": "abcdefghijklmnopqrstuvwxyz0123456789", "max_attempts": 5 },
   "mail": {
     "bot_from": "alias-bot@exemple.com",
     "confirmation_subject": "Votre nouvel alias : {alias}"

@@ -25,6 +25,7 @@ import (
 	"github.com/rodo/postautoalias/internal/handler"
 	"github.com/rodo/postautoalias/internal/mailer"
 	"github.com/rodo/postautoalias/internal/store"
+	"github.com/rodo/postautoalias/internal/wordlist"
 )
 
 const (
@@ -117,6 +118,15 @@ func check(ctx context.Context, path string, out, errOut io.Writer) int {
 		return exitcode.Config
 	}
 	fmt.Fprintf(out, "config: OK (%s)\n", path)
+
+	if cfg.Alias.Mode == config.ModeWord {
+		words, err := wordlist.Words()
+		if err != nil {
+			fmt.Fprintln(errOut, "postautoalias: check:", err)
+			return exitcode.Config
+		}
+		fmt.Fprintf(out, "wordlist: OK (%d words)\n", len(words))
+	}
 
 	pool, err := pgxpool.New(ctx, cfg.Database.DSN)
 	if err != nil {

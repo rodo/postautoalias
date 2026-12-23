@@ -3,6 +3,7 @@
     "dsn": "postgres://postautoalias@127.0.0.1/postautoalias"
   },
   "alias": {
+    "mode": "random",
     "length": 8,
     "charset": "abcdefghijklmnopqrstuvwxyz0123456789",
     "max_attempts": 5

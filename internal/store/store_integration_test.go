@@ -15,6 +15,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -164,6 +165,25 @@ func TestIntegrationUniqueCollisionExhausts(t *testing.T) {
 	}
 	if n := countAliases(t, pool); n != 2 {
 		t.Errorf("exhausted attempt must not insert; count = %d, want 2", n)
+	}
+}
+
+func TestIntegrationCreateAliasWordMode(t *testing.T) {
+	s, pool := newTestStore(t, func(c *config.Config) { c.Alias.Mode = config.ModeWord })
+	ctx := context.Background()
+
+	re := regexp.MustCompile(`^jean-[a-z]{3,6}-([a-z]{3,6}|[0-9]{2})@exemple\.com$`)
+	for i := 0; i < 20; i++ {
+		a, err := s.CreateAlias(ctx, "jean@exemple.com", "jean@exemple.com", "exemple.com")
+		if err != nil {
+			t.Fatalf("create #%d: %v", i+1, err)
+		}
+		if !re.MatchString(a) {
+			t.Fatalf("alias %q is not a readable alias", a)
+		}
+	}
+	if n := countAliases(t, pool); n != 20 {
+		t.Fatalf("count = %d, want 20", n)
 	}
 }
 

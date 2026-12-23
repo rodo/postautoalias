@@ -155,7 +155,7 @@ Exemple :
 ```json
 {
   "database": { "dsn": "postgres://postautoalias:CHANGEZ_MOI_BOT@127.0.0.1/postautoalias?sslmode=disable" },
-  "alias": { "length": 8, "charset": "abcdefghijklmnopqrstuvwxyz0123456789", "max_attempts": 5 },
+  "alias": { "mode": "random", "length": 8, "charset": "abcdefghijklmnopqrstuvwxyz0123456789", "max_attempts": 5 },
   "mail": {
     "bot_from": "alias-bot@exemple.com",
     "confirmation_subject": "Votre nouvel alias : {alias}"
@@ -172,6 +172,14 @@ Exemple :
 
 > Le fichier contient le mot de passe de la base : droits `0640`, groupe
 > `postautoalias`, jamais en lecture pour tout le monde.
+
+`alias.mode` choisit la forme des alias : `random` (défaut, opaque, ex.
+`a1b2c3d4@exemple.com`) ou `word` (lisible, ex. `jean-pomme-radis@exemple.com` ou
+`jean-pomme-42@exemple.com`, construit à partir du login SASL et d'une liste de mots
+français embarquée). En mode `word`, l'alias révèle le login de l'expéditeur ; après
+`max_attempts` collisions, le bot bascule sur un alias aléatoire. Une autre liste de
+mots peut être embarquée à la compilation avec `make build WORDS=liste.txt` (un mot
+par ligne, 3 à 6 lettres `a-z`). Voir `SPECIFICATIONS.md` §12.1.
 
 Vérifier que la config se charge et que la base est joignable, avec l'utilisateur du bot :
 

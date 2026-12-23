@@ -48,7 +48,7 @@ migrations/             SQL schema
 ```bash
 # dependencies + build
 go mod download
-make build
+make build                       # or: make build WORDS=my-words.txt (list for alias.mode "word")
 ./bin/postautoalias --version    # postautoalias v1.1.0 (commit abc1234, built ..., go1.27.5)
 
 # database
