@@ -457,6 +457,40 @@ SELECT at, outcome, sasl_user, alias FROM audit_log ORDER BY id DESC LIMIT 5;
 3. l'alias fonctionne : un mail envoyé à `xxxxxxxx@exemple.com` est redirigé vers
    `jean@exemple.com`.
 
+### Test manuel sans Postfix
+
+Le bot peut aussi être lancé à la main, en lui passant un message sur l'entrée
+standard. Il ne lit que deux en-têtes : `Subject` (la commande) et `From` (enregistré
+seulement dans le journal d'audit) ; le corps est ignoré. Exemple de `message.eml` :
+
+```
+From: Jean Dupont <jean@exemple.com>
+To: alias@exemple.com
+Subject: new
+Date: Wed, 23 Dec 2026 12:00:00 +0100
+Message-ID: <test-0001@exemple.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Le corps est ignoré par le bot.
+```
+
+Lancez-le avec les arguments du pipe Postfix (les trois premiers sont ignorés, d'où
+les `-`) :
+
+```bash
+sudo -u postautoalias /opt/postautoalias/bin/postautoalias \
+  --config /etc/postautoalias/config.json \
+  - - - exemple.com jean@exemple.com 127.0.0.1 < message.eml
+echo $?   # 0 en cas de succès
+```
+
+`exemple.com` doit figurer dans `managed_domains` et `jean@exemple.com` dans
+`allowed_senders`.
+
+> Ce test envoie un **vrai mail** : la confirmation (ou l'aide) part vers l'identité
+> SASL (5ᵉ argument) via le `sendmail` local. Utilisez une adresse qui vous appartient.
+
 ### Commandes (dans le sujet)
 
 | Sujet | Effet |
