@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.3.0](https://github.com/rodo/postautoalias/compare/v1.2.2...v1.3.0) (2026-12-23)
+
+
+### Features
+
+* add --check and --config options ([#35](https://github.com/rodo/postautoalias/issues/35)) ([2c1c09a](https://github.com/rodo/postautoalias/commit/2c1c09a79bf52fff469a8a54550f2428bf9dfcea))
+* add --verbose option tracing every step on stderr ([#40](https://github.com/rodo/postautoalias/issues/40)) ([a3bf2e2](https://github.com/rodo/postautoalias/commit/a3bf2e27314a976662504bcbc44e4111a667ae6c))
+* readable aliases from the SASL login and a French word list ([#39](https://github.com/rodo/postautoalias/issues/39)) ([6440a81](https://github.com/rodo/postautoalias/commit/6440a8156889711c46e31c96d961814c99a13d8d))
+
+
+### Documentation
+
+* add a sample message.eml and a manual test without Postfix ([#37](https://github.com/rodo/postautoalias/issues/37)) ([b1164d3](https://github.com/rodo/postautoalias/commit/b1164d3428d56761340405fde204df09da58369a))
+* ship examples/message.eml as a ready-to-use test message ([#38](https://github.com/rodo/postautoalias/issues/38)) ([b17194c](https://github.com/rodo/postautoalias/commit/b17194ca947aa9046b8fbfb5820128adc308d0df))
+
 ## [1.2.2](https://github.com/rodo/postautoalias/compare/v1.2.1...v1.2.2) (2026-12-19)
 
 
