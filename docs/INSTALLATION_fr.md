@@ -166,6 +166,18 @@ Exemple :
 > Le fichier contient le mot de passe de la base : droits `0640`, groupe
 > `postautoalias`, jamais en lecture pour tout le monde.
 
+Vérifier que la config se charge et que la base est joignable, avec l'utilisateur du bot :
+
+```bash
+sudo -u postautoalias /opt/postautoalias/bin/postautoalias --check
+# config: OK (/etc/postautoalias/config.json)
+# database: OK
+```
+
+Code de sortie `0` si tout va bien, `78` pour une erreur de config (fichier
+absent, invalide ou DSN mal formé), `69` si la base est injoignable. Le DSN
+n'est jamais affiché.
+
 ---
 
 ## 6. Autoriser des expéditeurs

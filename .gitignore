@@ -10,3 +10,4 @@
 # Go
 *.test
 *.out
+config.dev.json

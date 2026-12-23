@@ -168,6 +168,18 @@ Example:
 > The file contains the database password: permissions `0640`, group `postautoalias`,
 > never world-readable.
 
+Check that the config loads and that the database is reachable, as the bot's user:
+
+```bash
+sudo -u postautoalias /opt/postautoalias/bin/postautoalias --check
+# config: OK (/etc/postautoalias/config.json)
+# database: OK
+```
+
+Exit code `0` when everything is fine, `78` for a config error (missing,
+invalid file or malformed DSN), `69` when the database cannot be reached.
+The DSN is never printed.
+
 ---
 
 ## 6. Authorize senders

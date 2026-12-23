@@ -66,23 +66,58 @@ func versionString() string {
 	return fmt.Sprintf("postautoalias %s (commit %s, built %s, %s)", version, c, date, runtime.Version())
 }
 
+// configPath returns the config file location: $POSTAUTOALIAS_CONFIG, or the
+// default path.
+func configPath() string {
+	if p := os.Getenv("POSTAUTOALIAS_CONFIG"); p != "" {
+		return p
+	}
+	return defaultConfigPath
+}
+
+// check verifies that the config file at path loads and validates, and that
+// the configured database is reachable. It reports each step on out (errors on
+// errOut) and returns exitcode.Config or exitcode.Unavailable on failure. The
+// DSN is never printed, as it may carry a password.
+func check(ctx context.Context, path string, out, errOut io.Writer) int {
+	cfg, err := config.Load(path)
+	if err != nil {
+		fmt.Fprintln(errOut, "postautoalias: check:", err)
+		return exitcode.Config
+	}
+	fmt.Fprintf(out, "config: OK (%s)\n", path)
+
+	pool, err := pgxpool.New(ctx, cfg.Database.DSN)
+	if err != nil {
+		fmt.Fprintln(errOut, "postautoalias: check: db:", err)
+		return exitcode.Config // the DSN itself is malformed
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		fmt.Fprintln(errOut, "postautoalias: check: db:", err)
+		return exitcode.Unavailable
+	}
+	fmt.Fprintln(out, "database: OK")
+	return exitcode.OK
+}
+
 func run() int {
-	// --version is the only flag; it must be checked before anything else so it
-	// works without a config or a database. Postfix always invokes the bot with
-	// its positional pipe arguments, never with this single flag.
+	// --version and --check are the only flags; they must be checked before
+	// anything else. Postfix always invokes the bot with its positional pipe
+	// arguments, never with one of these single flags.
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case "-v", "-V", "-version", "--version", "version":
 			fmt.Println(versionString())
 			return exitcode.OK
+		case "-check", "--check", "check":
+			ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+			defer cancel()
+			return check(ctx, configPath(), os.Stdout, os.Stderr)
 		}
 	}
 
-	configPath := os.Getenv("POSTAUTOALIAS_CONFIG")
-	if configPath == "" {
-		configPath = defaultConfigPath
-	}
-	cfg, err := config.Load(configPath)
+	cfg, err := config.Load(configPath())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "postautoalias:", err)
 		return exitcode.Config
