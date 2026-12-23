@@ -496,6 +496,21 @@ echo $?   # 0 on success
 
 `example.com` must be in `managed_domains` and `john@example.com` in `allowed_senders`.
 
+Add `--verbose` (first, before or after `--config`) to print every step on stderr:
+parsed message, identity, domain and authorization checks, rate-limit usage, each
+alias candidate and collision, mail sending, audit write and the final exit code.
+The DSN is never printed. Debugging only: in `master.cf`, Postfix would put this
+output in its logs and bounces.
+
+```
+[verbose +    0.4ms] config: OK, alias.mode=random managed_domains=["example.com"]
+[verbose +    0.8ms] domain: "example.com" is managed
+[verbose +    3.1ms] auth: "john@example.com" is allowed
+[verbose +    4.0ms] store: attempt 1/5: trying k3v9x2qa@example.com
+...
+[verbose +   12.6ms] exit: 0 (EX_OK)
+```
+
 > This sends a **real mail**: the confirmation (or the help) goes to the SASL identity
 > (5th argument) through the local `sendmail`. Use an address you own.
 

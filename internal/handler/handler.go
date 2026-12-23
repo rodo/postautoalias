@@ -16,6 +16,7 @@ import (
 	"github.com/rodo/postautoalias/internal/core"
 	"github.com/rodo/postautoalias/internal/exitcode"
 	"github.com/rodo/postautoalias/internal/mailmsg"
+	"github.com/rodo/postautoalias/internal/trace"
 )
 
 // Store is the persistence contract the handler needs.
@@ -50,6 +51,7 @@ type Handler struct {
 	store  Store
 	mailer Mailer
 	logw   io.Writer // operational log sink; os.Stderr until SetLogWriter
+	trace  trace.Func
 }
 
 // New builds a Handler. Operational log lines go to os.Stderr by default;
@@ -62,6 +64,9 @@ func New(cfg *config.Config, store Store, mailer Mailer) *Handler {
 // SetLogWriter redirects operational log lines to w (e.g. a *syslog.Writer).
 func (h *Handler) SetLogWriter(w io.Writer) { h.logw = w }
 
+// SetTrace enables step-by-step debug output (--verbose).
+func (h *Handler) SetTrace(t trace.Func) { h.trace = t }
+
 // Handle processes one request and returns a sysexits.h exit code. No mail is
 // ever sent to an unauthenticated or unauthorized sender; help, error and
 // confirmation mails only go to authenticated, authorized senders.
@@ -70,7 +75,12 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 	if len(in.Raw) > 0 {
 		if msg, err := mailmsg.Parse(bytes.NewReader(in.Raw)); err == nil {
 			fromHeader, subject = msg.From, msg.Subject
+			h.trace.Printf("message: parsed, From=%q Subject=%q", fromHeader, subject)
+		} else {
+			h.trace.Printf("message: cannot parse (%v), treated as empty", err)
 		}
+	} else {
+		h.trace.Printf("message: empty")
 	}
 
 	user := strings.ToLower(strings.TrimSpace(in.SASLUser))
@@ -91,7 +101,9 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 	// Discarding silently keeps the bot from ever amplifying mail to third parties.
 	// Postfix should also reject the trigger at RCPT for unauthenticated clients
 	// (see docs/INSTALLATION.md §7.5); this is the in-process backstop.
+	h.trace.Printf("identity: sasl_username=%q client=%s", user, client)
 	if user == "" {
+		h.trace.Printf("auth: REJECT no SASL identity (unauthenticated) -> silent discard")
 		// Silent to the sender (no bounce), but logged locally: the mail log is
 		// where operators see unauthenticated clients hitting the trigger. The
 		// envelope/From is forgeable, so %q escapes it against log injection.
@@ -107,6 +119,7 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 	// (no bounce) like the unauthenticated path, but logged for operators; %q
 	// escapes the control bytes so the log line itself is not injectable.
 	if core.ContainsControl(user) {
+		h.trace.Printf("auth: REJECT control byte in SASL identity -> silent discard")
 		h.logf("rejected malformed sender identity: client=%s sasl=%q", client, user)
 		h.audit(ctx, core.AuditEntry{FromHeader: fromHeader, Outcome: core.OutcomeError, Detail: "control byte in SASL identity"})
 		return exitcode.OK
@@ -116,19 +129,24 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 	domain := strings.ToLower(strings.TrimSpace(in.Domain))
 	if domain == "" {
 		domain = mailmsg.DomainOf(user)
+		h.trace.Printf("domain: empty argument, taken from SASL identity: %q", domain)
 	}
 	if !h.cfg.ManagesDomain(domain) {
+		h.trace.Printf("domain: REJECT %q is not in managed_domains %q", domain, h.cfg.ManagedDomains)
 		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeError, Detail: "unmanaged domain: " + domain})
 		return exitcode.NoPerm
 	}
 
 	// 3. Sender must be authorized. Below this point, replies are allowed.
+	h.trace.Printf("domain: %q is managed", domain)
 	allowed, err := h.store.IsAllowed(ctx, user)
 	if err != nil {
+		h.trace.Printf("auth: allowed_senders lookup failed: %v", err)
 		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeError, Detail: "is-allowed: " + err.Error()})
 		return exitcode.TempFail
 	}
 	if !allowed {
+		h.trace.Printf("auth: REJECT %q is not an active allowed_senders entry", user)
 		// Log the rejected attempt to the mail log so operators can notice an
 		// authenticated-but-unauthorized identity probing the trigger, in
 		// addition to the database audit trail. %q escapes any control bytes in
@@ -139,7 +157,9 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 	}
 
 	// 4. Dispatch on the subject command.
+	h.trace.Printf("auth: %q is allowed", user)
 	cmd := mailmsg.ParseCommand(subject)
+	h.trace.Printf("command: subject %q -> %s", subject, commandName(cmd))
 	switch cmd.Kind {
 	case mailmsg.CmdNew:
 		return h.handleNew(ctx, user, domain, fromHeader)
@@ -155,7 +175,13 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 // handleNew creates an alias (quota-guarded) redirecting to the authenticated
 // identity, and sends the confirmation.
 func (h *Handler) handleNew(ctx context.Context, user, domain, fromHeader string) int {
+	h.trace.Printf("new: creating alias in %q for %q (mode %s)", domain, user, h.cfg.Alias.Mode)
 	alias, err := h.store.CreateAlias(ctx, user, user, domain)
+	if err != nil {
+		h.trace.Printf("new: FAILED: %v", err)
+	} else {
+		h.trace.Printf("new: created %s -> %s", alias, user)
+	}
 	switch {
 	case errors.Is(err, core.ErrRateLimited):
 		// Permanent reject, silently: do NOT ask Postfix to retry (retry storm).
@@ -200,7 +226,9 @@ func (h *Handler) handleDestroy(ctx context.Context, user, fromHeader, arg strin
 		return exitcode.OK
 	}
 
+	h.trace.Printf("destroy: deactivating %q for %q", target, user)
 	status, err := h.store.DeactivateAlias(ctx, target, user)
+	h.trace.Printf("destroy: status=%s err=%v", deactivateName(status), err)
 	if err != nil {
 		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeError, Alias: target, Detail: err.Error()})
 		return exitcode.TempFail
@@ -227,18 +255,53 @@ func (h *Handler) handleDestroy(ctx context.Context, user, fromHeader, arg strin
 // A send failure is logged (appended to the entry detail) but never fatal: any
 // state change has already happened.
 func (h *Handler) sendAndAudit(ctx context.Context, to string, msg []byte, e core.AuditEntry) {
+	h.trace.Printf("mail: sending %d bytes from %s to %s", len(msg), h.cfg.Mail.BotFrom, to)
 	if err := h.mailer.Send(ctx, h.cfg.Mail.BotFrom, []string{to}, msg); err != nil {
+		h.trace.Printf("mail: send FAILED: %v", err)
 		if e.Detail != "" {
 			e.Detail += "; "
 		}
 		e.Detail += "send failed: " + err.Error()
+	} else {
+		h.trace.Printf("mail: sent")
 	}
 	h.audit(ctx, e)
 }
 
 // audit records an attempt on a best-effort basis.
 func (h *Handler) audit(ctx context.Context, e core.AuditEntry) {
-	_ = h.store.LogAudit(ctx, e)
+	err := h.store.LogAudit(ctx, e)
+	if err != nil {
+		h.trace.Printf("audit: write FAILED (%s): %v", e.Outcome, err)
+		return
+	}
+	h.trace.Printf("audit: recorded outcome=%s alias=%q detail=%q", e.Outcome, e.Alias, e.Detail)
+}
+
+// commandName describes a parsed command for the trace.
+func commandName(c mailmsg.Command) string {
+	switch c.Kind {
+	case mailmsg.CmdNew:
+		return "new"
+	case mailmsg.CmdDestroy:
+		return "destroy " + c.Arg
+	}
+	return "help"
+}
+
+// deactivateName describes a DeactivateStatus for the trace.
+func deactivateName(s core.DeactivateStatus) string {
+	switch s {
+	case core.DeactivateDone:
+		return "done"
+	case core.DeactivateNotFound:
+		return "not found"
+	case core.DeactivateNotOwned:
+		return "not owned"
+	case core.DeactivateAlreadyInactive:
+		return "already inactive"
+	}
+	return fmt.Sprintf("unknown(%d)", int(s))
 }
 
 // logf writes one operational log line to the handler's log sink. It is the

@@ -16,6 +16,7 @@ import (
 	"github.com/rodo/postautoalias/internal/config"
 	"github.com/rodo/postautoalias/internal/core"
 	"github.com/rodo/postautoalias/internal/ratelimit"
+	"github.com/rodo/postautoalias/internal/trace"
 	"github.com/rodo/postautoalias/internal/wordlist"
 )
 
@@ -29,14 +30,18 @@ const globalRateLockKey int64 = 0x706175746F616C // "pautoal"
 
 // Store wraps a connection pool and the configuration.
 type Store struct {
-	pool *pgxpool.Pool
-	cfg  *config.Config
+	pool  *pgxpool.Pool
+	cfg   *config.Config
+	trace trace.Func
 }
 
 // New builds a Store.
 func New(pool *pgxpool.Pool, cfg *config.Config) *Store {
 	return &Store{pool: pool, cfg: cfg}
 }
+
+// SetTrace enables step-by-step debug output (--verbose).
+func (s *Store) SetTrace(t trace.Func) { s.trace = t }
 
 // IsAllowed reports whether user is an active authorized sender.
 func (s *Store) IsAllowed(ctx context.Context, user string) (bool, error) {
@@ -87,19 +92,24 @@ func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain 
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, globalRateLockKey); err != nil {
 			return "", fmt.Errorf("store: global lock: %w", err)
 		}
+		s.trace.Printf("store: global creation lock acquired")
 	}
 
 	// Serialize concurrent creations for this sender.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, createdBy); err != nil {
 		return "", fmt.Errorf("store: lock: %w", err)
 	}
+	s.trace.Printf("store: per-sender lock acquired for %q", createdBy)
 
 	usage, err := s.usage(ctx, tx, createdBy)
 	if err != nil {
 		return "", err
 	}
 	policy := ratelimit.Policy{PerSender: s.cfg.RateLimits.PerSender, Global: s.cfg.RateLimits.Global}
+	s.trace.Printf("store: usage sender=%+v global=%+v; limits sender=%+v global=%+v",
+		usage.PerSender, usage.Global, policy.PerSender, policy.Global)
 	if d := ratelimit.Check(usage, policy); !d.Allowed {
+		s.trace.Printf("store: rate limit reached: %s/%s", d.Scope, d.Window)
 		return "", fmt.Errorf("%w: %s/%s", core.ErrRateLimited, d.Scope, d.Window)
 	}
 
@@ -117,6 +127,7 @@ func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain 
 			return "", fmt.Errorf("store: generate: %w", err)
 		}
 		full := local + "@" + domain
+		s.trace.Printf("store: attempt %d/%d: trying %s", attempt+1, attempts, full)
 
 		// Each attempt runs inside a SAVEPOINT (pgx nested transaction): a
 		// unique-constraint violation otherwise aborts the whole transaction
@@ -134,15 +145,18 @@ func (s *Store) CreateAlias(ctx context.Context, createdBy, destination, domain 
 			if err := tx.Commit(ctx); err != nil {
 				return "", fmt.Errorf("store: commit: %w", err)
 			}
+			s.trace.Printf("store: inserted and committed %s", full)
 			return full, nil
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
 			_ = sp.Rollback(ctx) // undo this attempt, keep the outer tx alive
-			continue             // collision, try another local-part
+			s.trace.Printf("store: %s already exists (collision), retrying", full)
+			continue // collision, try another local-part
 		}
 		return "", fmt.Errorf("store: insert: %w", err)
 	}
+	s.trace.Printf("store: all %d attempts collided", attempts)
 	return "", core.ErrExhausted
 }
 
@@ -160,6 +174,9 @@ func (s *Store) candidate(attempt int, createdBy string) (string, error) {
 		if !errors.Is(err, alias.ErrNoPrefix) {
 			return local, err
 		}
+		s.trace.Printf("store: no usable prefix in %q, using a random alias", createdBy)
+	} else if s.cfg.Alias.Mode == config.ModeWord && attempt == s.cfg.Alias.MaxAttempts {
+		s.trace.Printf("store: %d readable aliases collided, falling back to random", attempt)
 	}
 	return alias.Generate(s.cfg.Alias.Length, s.cfg.Alias.Charset)
 }

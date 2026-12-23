@@ -13,3 +13,28 @@ const (
 	NoPerm      = 77 // permission denied; permanent reject, no retry
 	Config      = 78 // configuration error
 )
+
+// Name returns the sysexits.h name of code, e.g. "EX_TEMPFAIL", for logs.
+func Name(code int) string {
+	switch code {
+	case OK:
+		return "EX_OK"
+	case Usage:
+		return "EX_USAGE"
+	case DataErr:
+		return "EX_DATAERR"
+	case NoUser:
+		return "EX_NOUSER"
+	case Unavailable:
+		return "EX_UNAVAILABLE"
+	case Software:
+		return "EX_SOFTWARE"
+	case TempFail:
+		return "EX_TEMPFAIL"
+	case NoPerm:
+		return "EX_NOPERM"
+	case Config:
+		return "EX_CONFIG"
+	}
+	return "unknown"
+}

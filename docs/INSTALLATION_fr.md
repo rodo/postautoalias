@@ -497,6 +497,21 @@ echo $?   # 0 en cas de succès
 `exemple.com` doit figurer dans `managed_domains` et `jean@exemple.com` dans
 `allowed_senders`.
 
+Ajoutez `--verbose` (en tête, avant ou après `--config`) pour afficher chaque étape
+sur la sortie d'erreur : message lu, identité, contrôles de domaine et d'autorisation,
+consommation des quotas, chaque alias essayé et les collisions, envoi du mail,
+écriture de l'audit et code de sortie final. Le DSN n'est jamais affiché. Réservé au
+débogage : dans `master.cf`, Postfix mettrait cette sortie dans ses logs et ses bounces.
+
+```
+[verbose +    0.4ms] config: OK, alias.mode=random managed_domains=["exemple.com"]
+[verbose +    0.8ms] domain: "exemple.com" is managed
+[verbose +    3.1ms] auth: "jean@exemple.com" is allowed
+[verbose +    4.0ms] store: attempt 1/5: trying k3v9x2qa@exemple.com
+...
+[verbose +   12.6ms] exit: 0 (EX_OK)
+```
+
 > Ce test envoie un **vrai mail** : la confirmation (ou l'aide) part vers l'identité
 > SASL (5ᵉ argument) via le `sendmail` local. Utilisez une adresse qui vous appartient.
 
