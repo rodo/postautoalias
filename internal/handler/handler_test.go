@@ -157,6 +157,64 @@ func TestHandleUnmanagedDomain(t *testing.T) {
 	}
 }
 
+// An allowed user of one managed domain must not create aliases in another
+// managed domain by writing to its trigger address (CWE-863).
+func TestHandleCrossDomainRejected(t *testing.T) {
+	cases := []struct{ name, sasl string }{
+		{"other managed domain", "jean@exemple.com"},
+		{"identity without domain", "jean"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			created := false
+			store := &fakeStore{allowed: true, createFn: func(context.Context, string, string, string) (string, error) {
+				created = true
+				return "x@autre.fr", nil
+			}}
+			mailer := &fakeMailer{}
+			cfg := testConfig()
+			cfg.ManagedDomains = []string{"exemple.com", "autre.fr"}
+			h := New(cfg, store, mailer)
+			var logbuf bytes.Buffer
+			h.logw = &logbuf
+
+			code := h.Handle(context.Background(), input(tc.sasl, "autre.fr", "new"))
+
+			if code != exitcode.NoPerm {
+				t.Errorf("code = %d, want %d", code, exitcode.NoPerm)
+			}
+			if created {
+				t.Error("an alias was created in a foreign domain")
+			}
+			if mailer.sent != 0 {
+				t.Errorf("no mail for a cross-domain request, sent = %d", mailer.sent)
+			}
+			if store.lastOutcome() != core.OutcomeError {
+				t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeError)
+			}
+			if !strings.Contains(logbuf.String(), "rejected cross-domain request") {
+				t.Errorf("missing log line: %q", logbuf.String())
+			}
+		})
+	}
+}
+
+// The domain comparison is case-insensitive on both sides.
+func TestHandleSameDomainCaseInsensitive(t *testing.T) {
+	store := &fakeStore{allowed: true, createFn: okCreate("")}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	code := h.Handle(context.Background(), input("Jean@Exemple.COM", "EXEMPLE.com", "new"))
+
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d", code, exitcode.OK)
+	}
+	if store.lastOutcome() != core.OutcomeCreated {
+		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeCreated)
+	}
+}
+
 func TestHandleNotAllowed(t *testing.T) {
 	store := &fakeStore{allowed: false}
 	mailer := &fakeMailer{}
