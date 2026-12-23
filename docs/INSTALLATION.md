@@ -470,7 +470,8 @@ SELECT at, outcome, sasl_user, alias FROM audit_log ORDER BY id DESC LIMIT 5;
 
 The bot can also be run by hand, feeding it a message on stdin. It only reads two
 headers: `Subject` (the command) and `From` (recorded in the audit log only); the body
-is ignored. Example `message.eml`:
+is ignored. A ready-to-use sample is shipped as [`examples/message.eml`](../examples/message.eml)
+(domain `exemple.com`, like `config.example.json`; adapt it to yours):
 
 ```
 From: John Doe <john@example.com>
@@ -489,7 +490,7 @@ Run it with the Postfix pipe arguments (the first three are ignored, hence `-`):
 ```bash
 sudo -u postautoalias /opt/postautoalias/bin/postautoalias \
   --config /etc/postautoalias/config.json \
-  - - - example.com john@example.com 127.0.0.1 < message.eml
+  - - - example.com john@example.com 127.0.0.1 < examples/message.eml
 echo $?   # 0 on success
 ```
 

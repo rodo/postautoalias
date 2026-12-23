@@ -1,0 +1,9 @@
+From: Jean Dupont <jean@exemple.com>
+To: alias@exemple.com
+Subject: new
+Date: Wed, 23 Dec 2026 12:00:00 +0100
+Message-ID: <test-0001@exemple.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Le corps est ignoré par le bot : seule la commande du sujet compte.
