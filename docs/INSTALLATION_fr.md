@@ -134,8 +134,15 @@ sudo install -D -o root -g root -m 0755 bin/postautoalias /opt/postautoalias/bin
 ## 5. Configuration du bot
 
 Le bot lit sa configuration dans **`/etc/postautoalias/config.json`** (chemin par
-défaut). Le transport `pipe` de Postfix ne permet pas de passer de variable
-d'environnement simplement : conservez ce chemin par défaut.
+défaut). Pour utiliser un autre fichier, placez `--config CHEMIN` en premier sur la
+ligne de commande, par exemple dans l'`argv` de `master.cf` (§7.2), car le transport
+`pipe` de Postfix ne permet pas de passer de variable d'environnement simplement :
+
+```
+  argv=/opt/postautoalias/bin/postautoalias --config /etc/postautoalias/autre.json ${nexthop} ...
+```
+
+Priorité : `--config`, puis `POSTAUTOALIAS_CONFIG`, puis le chemin par défaut.
 
 ```bash
 sudo install -d -o root -g postautoalias -m 0750 /etc/postautoalias
@@ -165,6 +172,18 @@ Exemple :
 
 > Le fichier contient le mot de passe de la base : droits `0640`, groupe
 > `postautoalias`, jamais en lecture pour tout le monde.
+
+Vérifier que la config se charge et que la base est joignable, avec l'utilisateur du bot :
+
+```bash
+sudo -u postautoalias /opt/postautoalias/bin/postautoalias --check
+# config: OK (/etc/postautoalias/config.json)
+# database: OK
+```
+
+Code de sortie `0` si tout va bien, `78` pour une erreur de config (fichier
+absent, invalide ou DSN mal formé), `69` si la base est injoignable. Le DSN
+n'est jamais affiché.
 
 ---
 

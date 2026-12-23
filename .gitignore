@@ -10,3 +10,7 @@
 # Go
 *.test
 *.out
+config.dev.json
+
+# Editor backups
+*~
