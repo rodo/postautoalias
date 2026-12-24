@@ -18,5 +18,10 @@
   "rate_limits": {
     "per_sender": { "hour": 3, "day": 10, "year": 300, "total": 500 },
     "global":     { "hour": 10, "day": 50, "year": 2000, "total": 5000 }
+  },
+  "audit": {
+    "max_unauthenticated_per_hour": 1000,
+    "retention_days": 365,
+    "unauthenticated_retention_days": 30
   }
 }

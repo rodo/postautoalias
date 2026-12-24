@@ -34,6 +34,20 @@ var (
 	defaultGlobalLimits    = ratelimit.Limits{Hour: 10, Day: 50, Year: 2000, Total: 5000}
 )
 
+// Default audit_log bounds (audit section). 0 means "use the default"; a
+// negative value disables the bound (unlimited rows / keep forever).
+const (
+	// DefaultMaxUnauthenticatedPerHour caps the audit_log rows written for
+	// unauthenticated attempts in any rolling hour (CWE-770). Past it, one
+	// marker row is written and the rest go to the mail log only.
+	DefaultMaxUnauthenticatedPerHour = 1000
+	// DefaultRetentionDays is how long --purge-audit keeps audit rows.
+	DefaultRetentionDays = 365
+	// DefaultUnauthenticatedRetentionDays is how long --purge-audit keeps the
+	// rows of unauthenticated attempts (forgeable From, low audit value).
+	DefaultUnauthenticatedRetentionDays = 30
+)
+
 // Config is the full bot configuration.
 type Config struct {
 	Database struct {
@@ -56,6 +70,15 @@ type Config struct {
 		PerSender ratelimit.Limits `json:"per_sender"`
 		Global    ratelimit.Limits `json:"global"`
 	} `json:"rate_limits"`
+	Audit struct {
+		// MaxUnauthenticatedPerHour bounds the audit_log rows of unauthenticated
+		// attempts per rolling hour; negative: unlimited.
+		MaxUnauthenticatedPerHour int `json:"max_unauthenticated_per_hour"`
+		// RetentionDays and UnauthenticatedRetentionDays are applied by
+		// --purge-audit; negative: keep forever.
+		RetentionDays                int `json:"retention_days"`
+		UnauthenticatedRetentionDays int `json:"unauthenticated_retention_days"`
+	} `json:"audit"`
 }
 
 // Load reads, parses, defaults and validates the config file at path.
@@ -99,6 +122,17 @@ func (c *Config) applyDefaults() {
 	}
 	if c.RateLimits.Global == (ratelimit.Limits{}) {
 		c.RateLimits.Global = defaultGlobalLimits
+	}
+	// Same rule for the audit bounds: omitted (0) means the default, so
+	// leaving the section out never leaves audit_log unbounded.
+	if c.Audit.MaxUnauthenticatedPerHour == 0 {
+		c.Audit.MaxUnauthenticatedPerHour = DefaultMaxUnauthenticatedPerHour
+	}
+	if c.Audit.RetentionDays == 0 {
+		c.Audit.RetentionDays = DefaultRetentionDays
+	}
+	if c.Audit.UnauthenticatedRetentionDays == 0 {
+		c.Audit.UnauthenticatedRetentionDays = DefaultUnauthenticatedRetentionDays
 	}
 }
 
