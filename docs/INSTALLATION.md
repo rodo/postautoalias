@@ -116,8 +116,9 @@ SQL
 
 > The `postautoalias` role owns the tables: it already has all required privileges
 > (SELECT on `aliases`/`allowed_senders`, INSERT on `aliases`/`audit_log`, and UPDATE
-> on `aliases` for the `destroy` command, which sets `active = FALSE`). The bot runs
-> no DELETE.
+> on `aliases` for the `destroy` command, which sets `active = FALSE`). Handling a
+> mail never runs a DELETE; only the scheduled `--purge-audit` (§10.2) deletes old
+> `audit_log` rows.
 
 ---
 
@@ -168,6 +169,11 @@ Example:
   "rate_limits": {
     "per_sender": { "hour": 3, "day": 10, "year": 300, "total": 500 },
     "global":     { "hour": 10, "day": 50, "year": 2000, "total": 5000 }
+  },
+  "audit": {
+    "max_unauthenticated_per_hour": 1000,
+    "retention_days": 365,
+    "unauthenticated_retention_days": 30
   }
 }
 ```
@@ -182,6 +188,15 @@ list). In `word` mode, the alias reveals the sender's login; after `max_attempts
 collisions the bot falls back to a random alias. Another word list can be embedded at
 build time with `make build WORDS=list.txt` (one word per line, 3–6 letters `a-z`).
 See `SPECIFICATIONS.md` §12.1.
+
+`audit` bounds the `audit_log` table (CWE-770). Unauthenticated attempts can be sent
+by anyone who reaches the trigger address, so at most `max_unauthenticated_per_hour`
+of them are stored per rolling hour: past that, a single marker row
+(`detail = "audit quota reached: …"`) records that the cap was hit, and the following
+attempts only go to the mail log (still seen by fail2ban, §10.1). `retention_days` and
+`unauthenticated_retention_days` are applied by `--purge-audit` (§10.2). Omitted
+values take the defaults shown above; a negative value disables the bound (unlimited
+rows, or keep forever).
 
 Check that the config loads and that the database is reachable, as the bot's user:
 
@@ -589,6 +604,8 @@ rejection lines (syslog, tag `postautoalias`).
   (`0640`, group `postfix`) are never world-readable.
 - **Anti-abuse limits** enabled by default (§5): they bound a compromised authorized
   account and a global flood. Tune them to actual usage.
+- **Bounded audit log** (§5, §10.2): unauthenticated attempts are capped per hour in
+  `audit_log`, and old rows are purged on a schedule.
 - **Dedicated unprivileged user** (`postautoalias`, `nologin`) for execution.
 - **Mandatory TLS** on submission (`smtpd_tls_security_level=encrypt`) so SASL
   credentials are not exposed.
@@ -650,6 +667,56 @@ sudo fail2ban-client status postautoalias
 > Note: on a shared multi-domain server, a single NAT may hide several legitimate
 > clients behind one IP. Adjust `maxretry`/`findtime`/`bantime` and, if needed,
 > `ignoreip` for your trusted ranges.
+
+### 10.2 Purge the audit log
+
+`audit_log` keeps a row per request. `--purge-audit` deletes the rows older than
+`audit.retention_days`, and the unauthenticated-attempt rows older than
+`audit.unauthenticated_retention_days` (§5):
+
+```bash
+sudo -u postautoalias /opt/postautoalias/bin/postautoalias --purge-audit
+# audit: purged 1234 rows (retention_days=365, unauthenticated_retention_days=30)
+```
+
+Exit code `0` on success, `78` for a config error, `69` when the database cannot be
+reached or the DELETE fails. Run it daily, for example with a systemd timer:
+
+```ini
+# /etc/systemd/system/postautoalias-purge-audit.service
+[Unit]
+Description=postautoalias: purge old audit_log rows
+
+[Service]
+Type=oneshot
+User=postautoalias
+ExecStart=/opt/postautoalias/bin/postautoalias --purge-audit
+```
+
+```ini
+# /etc/systemd/system/postautoalias-purge-audit.timer
+[Unit]
+Description=Daily postautoalias audit_log purge
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now postautoalias-purge-audit.timer
+```
+
+or with cron (`/etc/cron.d/postautoalias`):
+
+```
+17 4 * * * postautoalias /opt/postautoalias/bin/postautoalias --purge-audit
+```
 
 ---
 
