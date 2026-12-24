@@ -8,6 +8,18 @@ replies by mail.
 - Installation guide (PostgreSQL + Postfix, step by step): [`docs/INSTALLATION.md`](docs/INSTALLATION.md)
   (French version: [`docs/INSTALLATION_fr.md`](docs/INSTALLATION_fr.md))
 
+## Identification
+
+Package URL ([purl](https://github.com/package-url/purl-spec)), for SBOMs and
+vulnerability scanners:
+
+```
+pkg:golang/github.com/rodo/postautoalias
+```
+
+Add the release tag for a given version, e.g. `pkg:golang/github.com/rodo/postautoalias@v1.3.1`.
+The project has no CPE name in the NVD dictionary.
+
 ## Commands (in the mail subject)
 
 | Subject | Effect | Reply |
