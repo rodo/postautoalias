@@ -43,6 +43,25 @@ go test -race ./...
 govulncheck ./...     # 0 vulnérabilité atteignable
 ```
 
+### Fuzzing
+
+Les fonctions qui lisent des données fournies par l'expéditeur ont des cibles de
+fuzzing natives Go (`Fuzz*` dans `internal/mailmsg/fuzz_test.go`). `go test` ne
+rejoue que leur corpus (`f.Add` + `testdata/fuzz/`). Le fuzzing proprement dit
+n'est **pas** lancé sur les PR : il tourne uniquement dans le workflow `Release`,
+60 s par cible. Pour lancer une cible en local :
+
+```bash
+go test ./internal/mailmsg/ -run='^$' -fuzz='^FuzzParse$' -fuzztime=1m
+```
+
+Une entrée qui fait échouer une cible est écrite dans
+`internal/mailmsg/testdata/fuzz/<Cible>/` (et affichée dans les logs du
+workflow) : corriger le bug et **commiter ce fichier**, il devient un test de
+non-régression. Un échec de fuzzing en release bloque l'envoi des binaires, mais
+le tag et la GitHub Release ont déjà été créés par release-please : publier un
+correctif pour obtenir une nouvelle release complète.
+
 ### Releases (release-please)
 
 Les versions sont calculées automatiquement par
