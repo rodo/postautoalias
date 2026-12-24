@@ -310,3 +310,125 @@ func TestIntegrationFromHeaderBounded(t *testing.T) {
 		t.Fatalf("value at the cap was rejected: %v", err)
 	}
 }
+
+func countAudit(t *testing.T, pool *pgxpool.Pool, where string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE `+where, args...).Scan(&n); err != nil {
+		t.Fatalf("count audit rows: %v", err)
+	}
+	return n
+}
+
+// TestIntegrationLogAuditUnauthenticatedQuota verifies the hourly cap on
+// unauthenticated audit rows (CWE-770): limit normal rows, then one marker
+// row, then nothing; other outcomes are never capped.
+func TestIntegrationLogAuditUnauthenticatedQuota(t *testing.T) {
+	const limit = 3
+	s, pool := newTestStore(t, func(c *config.Config) { c.Audit.MaxUnauthenticatedPerHour = limit })
+	ctx := context.Background()
+
+	for i := 0; i < limit+5; i++ {
+		if err := s.LogAudit(ctx, core.AuditEntry{FromHeader: "spam@evil.test", Outcome: core.OutcomeRejectedUnauth, Detail: "no SASL identity"}); err != nil {
+			t.Fatalf("LogAudit #%d: %v", i, err)
+		}
+	}
+	unauth := string(core.OutcomeRejectedUnauth)
+	if n := countAudit(t, pool, `outcome = $1`, unauth); n != limit+1 {
+		t.Errorf("unauthenticated rows = %d, want %d (limit + marker)", n, limit+1)
+	}
+	if n := countAudit(t, pool, `outcome = $1 AND detail = $2`, unauth, AuditQuotaMarker); n != 1 {
+		t.Errorf("marker rows = %d, want 1", n)
+	}
+
+	// Rows older than an hour no longer count: the window slides.
+	if _, err := pool.Exec(ctx, `UPDATE audit_log SET at = now() - interval '2 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LogAudit(ctx, core.AuditEntry{Outcome: core.OutcomeRejectedUnauth, Detail: "no SASL identity"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countAudit(t, pool, `outcome = $1 AND detail = 'no SASL identity' AND at > now() - interval '1 hour'`, unauth); n != 1 {
+		t.Errorf("rows after the window slid = %d, want 1", n)
+	}
+
+	// Authenticated outcomes are not capped.
+	for i := 0; i < limit+2; i++ {
+		if err := s.LogAudit(ctx, core.AuditEntry{SASLUser: "jean@exemple.com", Outcome: core.OutcomeRejectedUnauthorized}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countAudit(t, pool, `outcome = $1`, string(core.OutcomeRejectedUnauthorized)); n != limit+2 {
+		t.Errorf("unauthorized rows = %d, want %d (not capped)", n, limit+2)
+	}
+}
+
+func TestIntegrationLogAuditUnauthenticatedUnlimited(t *testing.T) {
+	s, pool := newTestStore(t, func(c *config.Config) { c.Audit.MaxUnauthenticatedPerHour = -1 })
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		if err := s.LogAudit(ctx, core.AuditEntry{Outcome: core.OutcomeRejectedUnauth}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countAudit(t, pool, `outcome = $1`, string(core.OutcomeRejectedUnauth)); n != 10 {
+		t.Errorf("rows = %d, want 10 (unlimited)", n)
+	}
+}
+
+// TestIntegrationPurgeAudit verifies both retention periods and that a
+// negative period keeps rows forever.
+func TestIntegrationPurgeAudit(t *testing.T) {
+	seed := func(t *testing.T, pool *pgxpool.Pool) {
+		t.Helper()
+		_, err := pool.Exec(context.Background(), `
+			INSERT INTO audit_log (at, outcome, detail) VALUES
+			  (now() - interval '400 days', 'created',                  'old-auth'),
+			  (now() - interval '100 days', 'created',                  'mid-auth'),
+			  (now() - interval '100 days', 'rejected_unauthenticated', 'mid-unauth'),
+			  (now() - interval '1 day',    'rejected_unauthenticated', 'new-unauth'),
+			  (now(),                       'created',                  'new-auth')`)
+		if err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	remaining := func(t *testing.T, pool *pgxpool.Pool) string {
+		t.Helper()
+		var got string
+		if err := pool.QueryRow(context.Background(),
+			`SELECT coalesce(string_agg(detail, ',' ORDER BY detail), '') FROM audit_log`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	cases := []struct {
+		name         string
+		days, unauth int
+		wantDeleted  int64
+		wantLeft     string
+	}{
+		{"both bounds", 365, 30, 2, "mid-auth,new-auth,new-unauth"},
+		{"keep forever", -1, -1, 0, "mid-auth,mid-unauth,new-auth,new-unauth,old-auth"},
+		{"only unauthenticated", -1, 30, 1, "mid-auth,new-auth,new-unauth,old-auth"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, pool := newTestStore(t, func(c *config.Config) {
+				c.Audit.RetentionDays = tc.days
+				c.Audit.UnauthenticatedRetentionDays = tc.unauth
+			})
+			seed(t, pool)
+			n, err := s.PurgeAudit(context.Background())
+			if err != nil {
+				t.Fatalf("PurgeAudit: %v", err)
+			}
+			if n != tc.wantDeleted {
+				t.Errorf("deleted = %d, want %d", n, tc.wantDeleted)
+			}
+			if got := remaining(t, pool); got != tc.wantLeft {
+				t.Errorf("remaining = %q, want %q", got, tc.wantLeft)
+			}
+		})
+	}
+}

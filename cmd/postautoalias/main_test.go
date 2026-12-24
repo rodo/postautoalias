@@ -151,3 +151,29 @@ func TestParseFlagsVerbose(t *testing.T) {
 		}
 	}
 }
+
+func runPurge(t *testing.T, path string) (int, string, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out, errOut bytes.Buffer
+	code := purgeAudit(ctx, path, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestPurgeAuditMissingConfig(t *testing.T) {
+	code, out, _ := runPurge(t, filepath.Join(t.TempDir(), "absent.json"))
+	if code != exitcode.Config || out != "" {
+		t.Fatalf("code = %d out = %q, want %d and no output", code, out, exitcode.Config)
+	}
+}
+
+func TestPurgeAuditUnreachableDatabase(t *testing.T) {
+	code, out, errOut := runPurge(t, writeConfig(t, "postgres://u:secret@127.0.0.1:1/db?connect_timeout=2"))
+	if code != exitcode.Unavailable {
+		t.Fatalf("code = %d, want %d (stderr %q)", code, exitcode.Unavailable, errOut)
+	}
+	if strings.Contains(out+errOut, "secret") {
+		t.Fatalf("password leaked: out=%q errOut=%q", out, errOut)
+	}
+}

@@ -149,3 +149,30 @@ func TestManagesDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAuditDefaults(t *testing.T) {
+	c, err := Load(writeTemp(t, `{"database": {"dsn": "d"}, "mail": {"bot_from": "b@x"}, "managed_domains": ["x"]}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Audit.MaxUnauthenticatedPerHour != DefaultMaxUnauthenticatedPerHour {
+		t.Errorf("max_unauthenticated_per_hour = %d, want %d", c.Audit.MaxUnauthenticatedPerHour, DefaultMaxUnauthenticatedPerHour)
+	}
+	if c.Audit.RetentionDays != DefaultRetentionDays {
+		t.Errorf("retention_days = %d, want %d", c.Audit.RetentionDays, DefaultRetentionDays)
+	}
+	if c.Audit.UnauthenticatedRetentionDays != DefaultUnauthenticatedRetentionDays {
+		t.Errorf("unauthenticated_retention_days = %d, want %d", c.Audit.UnauthenticatedRetentionDays, DefaultUnauthenticatedRetentionDays)
+	}
+}
+
+func TestLoadAuditExplicit(t *testing.T) {
+	c, err := Load(writeTemp(t, `{"database": {"dsn": "d"}, "mail": {"bot_from": "b@x"}, "managed_domains": ["x"],
+	  "audit": {"max_unauthenticated_per_hour": -1, "retention_days": 90, "unauthenticated_retention_days": -1}}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Audit.MaxUnauthenticatedPerHour != -1 || c.Audit.RetentionDays != 90 || c.Audit.UnauthenticatedRetentionDays != -1 {
+		t.Errorf("audit = %+v, want {-1 90 -1}", c.Audit)
+	}
+}

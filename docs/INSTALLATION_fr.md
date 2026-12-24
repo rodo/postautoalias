@@ -115,7 +115,8 @@ SQL
 > Le rôle `postautoalias` est propriétaire des tables : il a déjà tous les droits
 > nécessaires (SELECT sur `aliases`/`allowed_senders`, INSERT sur `aliases`/`audit_log`,
 > et UPDATE sur `aliases` pour la commande `destroy` qui passe `active = FALSE`).
-> Le bot n'exécute aucun DELETE.
+> Le traitement d'un mail n'exécute aucun DELETE ; seul `--purge-audit`, planifié
+> (§10.2), supprime les anciennes lignes de `audit_log`.
 
 ---
 
@@ -166,6 +167,11 @@ Exemple :
   "rate_limits": {
     "per_sender": { "hour": 3, "day": 10, "year": 300, "total": 500 },
     "global":     { "hour": 10, "day": 50, "year": 2000, "total": 5000 }
+  },
+  "audit": {
+    "max_unauthenticated_per_hour": 1000,
+    "retention_days": 365,
+    "unauthenticated_retention_days": 30
   }
 }
 ```
@@ -180,6 +186,16 @@ français embarquée). En mode `word`, l'alias révèle le login de l'expéditeu
 `max_attempts` collisions, le bot bascule sur un alias aléatoire. Une autre liste de
 mots peut être embarquée à la compilation avec `make build WORDS=liste.txt` (un mot
 par ligne, 3 à 6 lettres `a-z`). Voir `SPECIFICATIONS.md` §12.1.
+
+`audit` borne la table `audit_log` (CWE-770). N'importe qui atteignant l'adresse
+déclencheuse peut envoyer des tentatives non authentifiées : au plus
+`max_unauthenticated_per_hour` d'entre elles sont enregistrées par heure glissante.
+Au-delà, une seule ligne marqueur (`detail = "audit quota reached: …"`) indique que le
+plafond a été atteint, et les tentatives suivantes ne vont plus que dans le journal
+mail (toujours vues par fail2ban, §10.1). `retention_days` et
+`unauthenticated_retention_days` sont appliqués par `--purge-audit` (§10.2). Une valeur
+absente prend le défaut ci-dessus ; une valeur négative désactive la borne (lignes
+illimitées, ou conservation sans fin).
 
 Vérifier que la config se charge et que la base est joignable, avec l'utilisateur du bot :
 
@@ -590,6 +606,9 @@ lignes de rejet (syslog, tag `postautoalias`).
   (`0640`, groupe `postfix`) ne sont jamais lisibles par tout le monde.
 - **Limites anti-abus** activées par défaut (§5) : elles bornent un compte autorisé
   compromis et un flood global. Ajustez selon l'usage réel.
+- **Journal d'audit borné** (§5, §10.2) : les tentatives non authentifiées sont
+  plafonnées par heure dans `audit_log`, et les anciennes lignes purgées
+  régulièrement.
 - **Utilisateur dédié non privilégié** (`postautoalias`, `nologin`) pour l'exécution.
 - **TLS obligatoire** sur submission (`smtpd_tls_security_level=encrypt`) pour ne pas
   exposer les identifiants SASL.
@@ -651,6 +670,57 @@ sudo fail2ban-client status postautoalias
 > Note : sur un serveur multi-domaines partagé, un même NAT peut masquer plusieurs
 > clients légitimes derrière une IP. Ajustez `maxretry`/`findtime`/`bantime` et, au
 > besoin, `ignoreip` pour vos plages de confiance.
+
+### 10.2 Purger le journal d'audit
+
+`audit_log` garde une ligne par requête. `--purge-audit` supprime les lignes plus
+anciennes que `audit.retention_days`, et celles des tentatives non authentifiées plus
+anciennes que `audit.unauthenticated_retention_days` (§5) :
+
+```bash
+sudo -u postautoalias /opt/postautoalias/bin/postautoalias --purge-audit
+# audit: purged 1234 rows (retention_days=365, unauthenticated_retention_days=30)
+```
+
+Code de sortie `0` en cas de succès, `78` pour une erreur de config, `69` si la base
+est injoignable ou si le DELETE échoue. À lancer chaque jour, par exemple avec un
+timer systemd :
+
+```ini
+# /etc/systemd/system/postautoalias-purge-audit.service
+[Unit]
+Description=postautoalias: purge old audit_log rows
+
+[Service]
+Type=oneshot
+User=postautoalias
+ExecStart=/opt/postautoalias/bin/postautoalias --purge-audit
+```
+
+```ini
+# /etc/systemd/system/postautoalias-purge-audit.timer
+[Unit]
+Description=Daily postautoalias audit_log purge
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now postautoalias-purge-audit.timer
+```
+
+ou avec cron (`/etc/cron.d/postautoalias`) :
+
+```
+17 4 * * * postautoalias /opt/postautoalias/bin/postautoalias --purge-audit
+```
 
 ---
 

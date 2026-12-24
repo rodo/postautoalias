@@ -56,17 +56,73 @@ func (s *Store) IsAllowed(ctx context.Context, user string) (bool, error) {
 	return true, nil
 }
 
+// AuditQuotaMarker is the detail of the one audit_log row written when the
+// hourly quota of unauthenticated attempts is reached. Further attempts in that
+// hour are not stored; they remain in the mail log (syslog).
+const AuditQuotaMarker = "audit quota reached: further unauthenticated attempts logged to syslog only"
+
 // LogAudit appends one row to audit_log on a best-effort basis.
+//
+// Unauthenticated attempts can be sent by anyone reaching the trigger address,
+// so their rows are capped at audit.max_unauthenticated_per_hour per rolling
+// hour (CWE-770). The check and the insert are a single statement: the first
+// attempt past the cap is stored with AuditQuotaMarker as detail, the next
+// ones are dropped. Concurrent deliveries may overshoot by a few rows, bounded
+// by Postfix's delivery concurrency. Other outcomes require a SASL identity
+// and are always stored.
 func (s *Store) LogAudit(ctx context.Context, e core.AuditEntry) error {
-	const q = `INSERT INTO audit_log (sasl_user, from_header, outcome, alias, detail)
-	           VALUES ($1, $2, $3, $4, $5)`
-	_, err := s.pool.Exec(ctx, q,
+	limit := s.cfg.Audit.MaxUnauthenticatedPerHour
+	if e.Outcome != core.OutcomeRejectedUnauth || limit <= 0 {
+		const q = `INSERT INTO audit_log (sasl_user, from_header, outcome, alias, detail)
+		           VALUES ($1, $2, $3, $4, $5)`
+		_, err := s.pool.Exec(ctx, q,
+			nullable(e.SASLUser), nullable(e.FromHeader), string(e.Outcome),
+			nullable(e.Alias), nullable(e.Detail))
+		if err != nil {
+			return fmt.Errorf("store: log-audit: %w", err)
+		}
+		return nil
+	}
+
+	// The inner LIMIT bounds the count scan to limit+1 rows, whatever the
+	// volume of the attack. n < limit: normal row; n = limit: marker row;
+	// n > limit: nothing.
+	const q = `WITH recent AS (
+	               SELECT count(*) AS n FROM (
+	                   SELECT 1 FROM audit_log
+	                    WHERE outcome = $3 AND at > now() - interval '1 hour'
+	                    LIMIT $6 + 1) r)
+	           INSERT INTO audit_log (sasl_user, from_header, outcome, alias, detail)
+	           SELECT $1, $2, $3, $4, CASE WHEN n < $6 THEN $5 ELSE $7 END
+	             FROM recent WHERE n <= $6`
+	tag, err := s.pool.Exec(ctx, q,
 		nullable(e.SASLUser), nullable(e.FromHeader), string(e.Outcome),
-		nullable(e.Alias), nullable(e.Detail))
+		nullable(e.Alias), nullable(e.Detail), limit, AuditQuotaMarker)
 	if err != nil {
 		return fmt.Errorf("store: log-audit: %w", err)
 	}
+	if tag.RowsAffected() == 0 {
+		s.trace.Printf("audit: unauthenticated quota (%d/h) reached, row not stored", limit)
+	}
 	return nil
+}
+
+// PurgeAudit deletes the audit_log rows older than audit.retention_days, and
+// the unauthenticated-attempt rows older than
+// audit.unauthenticated_retention_days. A negative setting keeps those rows
+// forever. It returns the number of rows deleted.
+func (s *Store) PurgeAudit(ctx context.Context) (int64, error) {
+	const q = `DELETE FROM audit_log
+	            WHERE ($1::int > 0 AND at < now() - make_interval(days => $1::int))
+	               OR ($2::int > 0 AND outcome = $3
+	                   AND at < now() - make_interval(days => $2::int))`
+	tag, err := s.pool.Exec(ctx, q,
+		s.cfg.Audit.RetentionDays, s.cfg.Audit.UnauthenticatedRetentionDays,
+		string(core.OutcomeRejectedUnauth))
+	if err != nil {
+		return 0, fmt.Errorf("store: purge-audit: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // CreateAlias enforces the rate limits and inserts a new alias inside a single

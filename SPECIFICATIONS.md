@@ -141,6 +141,16 @@ CREATE TABLE audit_log (
 );
 ```
 
+La table est bornée (CWE-770) :
+- les tentatives **non authentifiées** sont enregistrées au plus
+  `audit.max_unauthenticated_per_hour` fois par heure glissante (défaut 1000). La
+  première tentative au-delà écrit une ligne marqueur
+  (`detail = "audit quota reached: …"`) ; les suivantes ne vont qu'au syslog ;
+- `postautoalias --purge-audit`, planifié, supprime les lignes plus anciennes que
+  `audit.retention_days` (défaut 365) et les tentatives non authentifiées plus
+  anciennes que `audit.unauthenticated_retention_days` (défaut 30). Une valeur
+  négative désactive la borne correspondante.
+
 ---
 
 ## 5. Intégration Postfix
