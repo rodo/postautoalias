@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.2](https://github.com/rodo/postautoalias/compare/v1.3.1...v1.3.2) (2026-12-24)
+
+
+### Security
+
+* bound audit_log growth from unauthenticated attempts (CWE-770) ([#44](https://github.com/rodo/postautoalias/issues/44)) ([5f963aa](https://github.com/rodo/postautoalias/commit/5f963aa853dda607e41a78c98f0db9fc89980896))
+* bound audit_log growth from unauthenticated attempts (CWE-770) ([#44](https://github.com/rodo/postautoalias/issues/44)) ([01a8ce6](https://github.com/rodo/postautoalias/commit/01a8ce62962de3e467cd6e09cc5a48339bf32d50))
+
+
+### Documentation
+
+* add the package URL (purl) to the README ([#45](https://github.com/rodo/postautoalias/issues/45)) ([d4072ed](https://github.com/rodo/postautoalias/commit/d4072edbf5bcc1f9898a6d7eb6f186f78311506b))
+* bilingual contributing guide (EN + FR) ([#46](https://github.com/rodo/postautoalias/issues/46)) ([f6e115e](https://github.com/rodo/postautoalias/commit/f6e115e2106a2c04cf6f54f4d050141e70b6d3e8))
+
 ## [1.3.1](https://github.com/rodo/postautoalias/compare/v1.3.0...v1.3.1) (2026-12-23)
 
 
