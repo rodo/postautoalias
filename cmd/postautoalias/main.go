@@ -33,6 +33,7 @@ const (
 	defaultConfigPath = "/etc/postautoalias/config.json"
 	maxMessageBytes   = 1 << 20 // 1 MiB cap on the trigger message
 	requestTimeout    = 15 * time.Second
+	purgeTimeout      = 10 * time.Minute
 )
 
 // Build information, injected at build time via:
@@ -154,6 +155,32 @@ func check(ctx context.Context, path string, out, errOut io.Writer) int {
 	return exitcode.OK
 }
 
+// purgeAudit applies the audit_log retention (audit.retention_days and
+// audit.unauthenticated_retention_days) and reports the number of rows
+// deleted. Meant to be run periodically (systemd timer or cron), not by
+// Postfix. The DSN is never printed.
+func purgeAudit(ctx context.Context, path string, out, errOut io.Writer) int {
+	cfg, err := config.Load(path)
+	if err != nil {
+		fmt.Fprintln(errOut, "postautoalias: purge-audit:", err)
+		return exitcode.Config
+	}
+	pool, err := pgxpool.New(ctx, cfg.Database.DSN)
+	if err != nil {
+		fmt.Fprintln(errOut, "postautoalias: purge-audit: db:", err)
+		return exitcode.Config
+	}
+	defer pool.Close()
+	n, err := store.New(pool, cfg).PurgeAudit(ctx)
+	if err != nil {
+		fmt.Fprintln(errOut, "postautoalias: purge-audit:", err)
+		return exitcode.Unavailable
+	}
+	fmt.Fprintf(out, "audit: purged %d rows (retention_days=%d, unauthenticated_retention_days=%d)\n",
+		n, cfg.Audit.RetentionDays, cfg.Audit.UnauthenticatedRetentionDays)
+	return exitcode.OK
+}
+
 func run() int {
 	// An optional leading --config PATH selects the config file; it may precede
 	// --version, --check or the Postfix pipe arguments (e.g. in master.cf).
@@ -164,7 +191,7 @@ func run() int {
 	}
 	cfgPath := configPath(opts.configPath)
 
-	// --version and --check must be checked before anything else. Postfix
+	// --version, --check and --purge-audit must be checked before anything else. Postfix
 	// always invokes the bot with its positional pipe arguments, never with one
 	// of these single flags.
 	if len(args) == 1 {
@@ -176,6 +203,11 @@ func run() int {
 			ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 			defer cancel()
 			return check(ctx, cfgPath, os.Stdout, os.Stderr)
+		case "-purge-audit", "--purge-audit", "purge-audit":
+			// A large first purge may take longer than one request.
+			ctx, cancel := context.WithTimeout(context.Background(), purgeTimeout)
+			defer cancel()
+			return purgeAudit(ctx, cfgPath, os.Stdout, os.Stderr)
 		}
 	}
 

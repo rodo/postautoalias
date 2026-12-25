@@ -13,7 +13,7 @@ git push -u origin <type>/<slug>
 gh pr create --fill --base main
 ```
 
-Voir [`CONTRIBUTING.md`](CONTRIBUTING.md) pour le détail.
+Voir [`CONTRIBUTING_fr.md`](CONTRIBUTING_fr.md) (English: [`CONTRIBUTING.md`](CONTRIBUTING.md)) pour le détail.
 
 ## Build & vérifications
 
