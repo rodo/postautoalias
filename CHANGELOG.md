@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/rodo/postautoalias/compare/v1.3.2...v1.4.0) (2026-12-25)
+
+
+### Features
+
+* add a 'list' command mailing the sender's aliases with their creation date ([#48](https://github.com/rodo/postautoalias/issues/48)) ([35a01a8](https://github.com/rodo/postautoalias/commit/35a01a82cb8dcc065f44fc90e9ade0986de4676a))
+
 ## [1.3.2](https://github.com/rodo/postautoalias/compare/v1.3.1...v1.3.2) (2026-12-24)
 
 
