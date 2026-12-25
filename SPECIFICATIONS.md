@@ -49,7 +49,7 @@ alias maps PostgreSQL) pour router le courrier entrant vers les adresses réelle
 | Langage d'implémentation | **Go** : binaire statique, 0 dépendance runtime, sûreté mémoire, stdlib riche |
 | Accès SQL | **Requêtes paramétrées uniquement** (placeholders `$1, $2…`), jamais de concaténation |
 | Anti-abus / anti-DDoS | Limites de création **par expéditeur** et **globales** (heure/jour/an/total), appliquées en transaction atomique |
-| Commandes | Lues dans le **sujet** : `new`, `destroy <alias>`, sinon **aide** (voir §10) |
+| Commandes | Lues dans le **sujet** : `new`, `destroy <alias>`, `list`, sinon **aide** (voir §10) |
 
 ---
 
@@ -135,7 +135,7 @@ CREATE TABLE audit_log (
     at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     sasl_user    TEXT,
     from_header  TEXT,
-    outcome      TEXT        NOT NULL,     -- created | destroyed | destroy_failed | help | rejected_unauthorized | rejected_unauthenticated | rate_limited | error
+    outcome      TEXT        NOT NULL,     -- created | destroyed | destroy_failed | help | listed | rejected_unauthorized | rejected_unauthenticated | rate_limited | error
     alias        TEXT,
     detail       TEXT
 );
@@ -316,11 +316,12 @@ mot-clé insensible à la casse) :
 |---|---|---|
 | `new` | création | crée un alias aléatoire redirigé vers l'identité SASL (§6, rate-limité §8) |
 | `destroy <alias>` | désactivation | passe `active = FALSE` sur un alias **dont l'expéditeur est propriétaire** (adresse complète, domaine géré) |
+| `list` | liste | renvoie un mail listant les alias **créés par l'expéditeur** (actifs et inactifs), du plus récent au plus ancien, avec leur date de création et leur état |
 | *(autre / vide / malformé)* | aide | renvoie un mail listant les commandes |
 
 Règles de parsing (`mailmsg.ParseCommand`) : sujet découpé en tokens ;
-`new` exige exactement 1 token, `destroy` exactement 2 (le 2ᵉ = adresse complète
-de l'alias). Tout le reste → aide.
+`new` et `list` exigent exactement 1 token, `destroy` exactement 2 (le 2ᵉ = adresse
+complète de l'alias). Tout le reste → aide.
 
 ### Matrice des mails émis
 
@@ -333,6 +334,7 @@ non-authentifiés / non-autorisés restent **silencieux** (aucune fuite d'info).
 | `new`, quota dépassé | ❌ (silencieux, log `rate_limited`) | `NoPerm` |
 | `destroy` réussi (propriétaire, actif) | ✅ confirmation | `OK` |
 | `destroy` introuvable / pas le vôtre / déjà inactif / adresse invalide | ✅ **erreur explicite** | `OK` |
+| `list` | ✅ liste de vos alias | `OK` |
 | commande inconnue / absente / malformée | ✅ **aide** | `OK` |
 | non authentifié (SASL absent) | ❌ silencieux | `OK` (jeté, pas de bounce — anti-backscatter) |
 | authentifié mais non autorisé | ❌ silencieux | `NoPerm` |
@@ -345,6 +347,12 @@ map `virtual_alias_maps` filtre `active = TRUE`.
 > La désactivation ne supprime pas la ligne (conservée pour l'audit et pour que les
 > compteurs de rate limiting ne soient pas contournables par create/destroy). Le bot
 > exécute donc désormais un `UPDATE` sur `aliases` (le rôle propriétaire l'a déjà).
+
+Portée de `list` : **propriétaire uniquement** (`created_by == identité SASL`) ;
+aucun alias d'un autre expéditeur n'est jamais divulgué. La réponse est bornée aux
+500 alias les plus récents (le total réel est indiqué) pour garder une taille de
+mail maîtrisée. `list` ne modifie rien et n'est pas soumis aux quotas de création ;
+chaque appel est journalisé (`outcome = listed`).
 
 ---
 
@@ -486,7 +494,7 @@ Ces éléments sont des **valeurs par défaut** proposées, à valider :
 - Journalisation.
 
 **Inclus (v2)**
-- **Commandes par sujet** : `new`, `destroy <alias>`, aide (voir §10).
+- **Commandes par sujet** : `new`, `destroy <alias>`, `list`, aide (voir §10).
 - **Désactivation d'alias** par mail (`destroy`, propriétaire uniquement).
 - Mails d'aide et d'erreur explicites (aux expéditeurs autorisés uniquement).
 

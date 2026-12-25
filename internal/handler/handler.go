@@ -29,6 +29,9 @@ type Store interface {
 	// DeactivateAlias sets active = FALSE for an alias owned by owner, reporting
 	// the outcome via core.DeactivateStatus.
 	DeactivateAlias(ctx context.Context, alias, owner string) (core.DeactivateStatus, error)
+	// ListAliases returns at most limit aliases created by owner, newest
+	// first, and the total number of aliases owner has.
+	ListAliases(ctx context.Context, owner string, limit int) ([]core.AliasInfo, int, error)
 	LogAudit(ctx context.Context, e core.AuditEntry) error
 }
 
@@ -178,6 +181,8 @@ func (h *Handler) Handle(ctx context.Context, in Input) int {
 		return h.handleNew(ctx, user, domain, fromHeader)
 	case mailmsg.CmdDestroy:
 		return h.handleDestroy(ctx, user, fromHeader, cmd.Arg)
+	case mailmsg.CmdList:
+		return h.handleList(ctx, user, fromHeader)
 	default: // CmdHelp
 		h.sendAndAudit(ctx, user, mailmsg.BuildHelp(h.cfg.Mail.BotFrom, user),
 			core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeHelp})
@@ -264,6 +269,26 @@ func (h *Handler) handleDestroy(ctx context.Context, user, fromHeader, arg strin
 	return exitcode.OK
 }
 
+// maxListed caps how many aliases one 'list' reply shows (the most recent
+// ones), so the reply size stays bounded whatever the per-sender quota.
+const maxListed = 500
+
+// handleList mails the sender the aliases they created, active or not, with
+// their creation date. Only the sender's own aliases are listed.
+func (h *Handler) handleList(ctx context.Context, user, fromHeader string) int {
+	h.trace.Printf("list: listing aliases created by %q (max %d)", user, maxListed)
+	aliases, total, err := h.store.ListAliases(ctx, user, maxListed)
+	if err != nil {
+		h.trace.Printf("list: FAILED: %v", err)
+		h.audit(ctx, core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeError, Detail: err.Error()})
+		return exitcode.TempFail
+	}
+	h.trace.Printf("list: %d alias(es), %d shown", total, len(aliases))
+	h.sendAndAudit(ctx, user, mailmsg.BuildList(h.cfg.Mail.BotFrom, user, aliases, total),
+		core.AuditEntry{SASLUser: user, FromHeader: fromHeader, Outcome: core.OutcomeListed, Detail: fmt.Sprintf("%d aliases", total)})
+	return exitcode.OK
+}
+
 // sendAndAudit sends a message to an authorized sender and records the outcome.
 // A send failure is logged (appended to the entry detail) but never fatal: any
 // state change has already happened.
@@ -298,6 +323,8 @@ func commandName(c mailmsg.Command) string {
 		return "new"
 	case mailmsg.CmdDestroy:
 		return "destroy " + c.Arg
+	case mailmsg.CmdList:
+		return "list"
 	}
 	return "help"
 }

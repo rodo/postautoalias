@@ -3,7 +3,10 @@
 // can import it without pulling in the database driver.
 package core
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Outcome is the result recorded in the audit log for a creation attempt.
 type Outcome string
@@ -13,6 +16,7 @@ const (
 	OutcomeDestroyed            Outcome = "destroyed"
 	OutcomeDestroyFailed        Outcome = "destroy_failed"
 	OutcomeHelp                 Outcome = "help"
+	OutcomeListed               Outcome = "listed"
 	OutcomeRejectedUnauthorized Outcome = "rejected_unauthorized"
 	OutcomeRejectedUnauth       Outcome = "rejected_unauthenticated"
 	OutcomeRateLimited          Outcome = "rate_limited"
@@ -28,6 +32,13 @@ const (
 	DeactivateNotOwned                                // alias exists but belongs to someone else
 	DeactivateAlreadyInactive                         // alias exists, owned, but already inactive
 )
+
+// AliasInfo describes one alias as reported by the 'list' command.
+type AliasInfo struct {
+	Alias     string
+	CreatedAt time.Time
+	Active    bool
+}
 
 // AuditEntry is one row to append to the audit_log table.
 type AuditEntry struct {

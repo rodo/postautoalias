@@ -537,6 +537,7 @@ débogage : dans `master.cf`, Postfix mettrait cette sortie dans ses logs et ses
 |---|---|
 | `new` | crée un alias aléatoire redirigé vers vous |
 | `destroy a1b2c3d4@exemple.com` | désactive un de **vos** alias |
+| `list` | vous envoie la liste de **vos** alias avec leur date de création |
 | *(autre / vide)* | renvoie un mail d'aide |
 
 Les mails (confirmation, aide, erreur) ne partent qu'aux expéditeurs **authentifiés et

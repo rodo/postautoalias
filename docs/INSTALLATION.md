@@ -535,6 +535,7 @@ output in its logs and bounces.
 |---|---|
 | `new` | creates a random alias redirected to you |
 | `destroy a1b2c3d4@example.com` | deactivates one of **your** aliases |
+| `list` | mails you the list of **your** aliases with their creation date |
 | *(other / empty)* | returns a help mail |
 
 Mails (confirmation, help, error) go only to **authenticated and authorized** senders;

@@ -9,6 +9,8 @@ import (
 	"net/mail"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/rodo/postautoalias/internal/core"
 )
 
 // maxFromLen caps, in characters, the From value we retain. A valid address is
@@ -82,6 +84,7 @@ const (
 	CmdHelp    CmdKind = iota // unknown, absent or malformed -> send help
 	CmdNew                    // create a new alias
 	CmdDestroy                // deactivate one of the sender's aliases
+	CmdList                   // mail back the sender's aliases
 )
 
 // Command is the parsed subject command.
@@ -94,6 +97,7 @@ type Command struct {
 //
 //	"new"               -> CmdNew            (exactly one token)
 //	"destroy <alias>"   -> CmdDestroy        (exactly two tokens)
+//	"list"              -> CmdList           (exactly one token)
 //	anything else/empty -> CmdHelp
 //
 // The command keyword is case-insensitive; the structure is strict.
@@ -110,6 +114,10 @@ func ParseCommand(subject string) Command {
 	case "destroy":
 		if len(fields) == 2 {
 			return Command{Kind: CmdDestroy, Arg: fields[1]}
+		}
+	case "list":
+		if len(fields) == 1 {
+			return Command{Kind: CmdList}
 		}
 	}
 	return Command{Kind: CmdHelp}
@@ -145,6 +153,36 @@ func BuildDestroyConfirmation(botFrom, to, alias string) []byte {
 	return message(botFrom, to, "Alias désactivé : "+alias, body)
 }
 
+// BuildList returns the reply to 'list': the sender's aliases, newest first,
+// each with its creation date and state. total is the number of aliases the
+// sender owns; when it exceeds len(aliases) the reply says only the most
+// recent ones are shown.
+func BuildList(botFrom, to string, aliases []core.AliasInfo, total int) []byte {
+	var b strings.Builder
+	b.WriteString("Bonjour,\r\n\r\n")
+	if len(aliases) == 0 {
+		b.WriteString("Vous n'avez encore aucun alias.\r\n\r\n" +
+			"Envoyez un message avec le sujet « new » pour en créer un.\r\n\r\n")
+	} else {
+		if total > len(aliases) {
+			fmt.Fprintf(&b, "Vous avez %d alias ; voici les %d plus récents :\r\n\r\n", total, len(aliases))
+		} else {
+			fmt.Fprintf(&b, "Vous avez %d alias :\r\n\r\n", total)
+		}
+		b.WriteString("    Créé le                 État      Alias\r\n")
+		for _, a := range aliases {
+			state := "actif"
+			if !a.Active {
+				state = "inactif"
+			}
+			fmt.Fprintf(&b, "    %-22s  %-8s  %s\r\n", a.CreatedAt.Format("2006-01-02 15:04 MST"), state, a.Alias)
+		}
+		b.WriteString("\r\nLes alias inactifs ne transfèrent plus les messages.\r\n\r\n")
+	}
+	b.WriteString("— postautoalias\r\n")
+	return message(botFrom, to, fmt.Sprintf("Vos alias (%d)", total), b.String())
+}
+
 // BuildError reports an explicit, human-readable failure (e.g. a 'destroy' that
 // could not be applied). Only sent to authenticated, authorized senders.
 func BuildError(botFrom, to, reason string) []byte {
@@ -162,7 +200,8 @@ func BuildHelp(botFrom, to string) []byte {
 		"Indiquez la commande dans le SUJET du message :\r\n\r\n" +
 		"    new                        crée un nouvel alias qui vous est redirigé\r\n" +
 		"    destroy <alias>            désactive un de vos alias\r\n" +
-		"                               ex. destroy a1b2c3d4@exemple.com\r\n\r\n" +
+		"                               ex. destroy a1b2c3d4@exemple.com\r\n" +
+		"    list                       liste vos alias et leur date de création\r\n\r\n" +
 		"Toute autre commande affiche ce message.\r\n\r\n" +
 		"— postautoalias\r\n"
 	return message(botFrom, to, "Commandes disponibles", body)
