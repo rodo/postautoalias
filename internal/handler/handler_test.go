@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rodo/postautoalias/internal/config"
@@ -24,6 +25,11 @@ type fakeStore struct {
 	destroyStatus core.DeactivateStatus
 	destroyErr    error
 	destroyCalls  int
+	listAliases   []core.AliasInfo
+	listTotal     int
+	listErr       error
+	listOwner     string
+	listLimit     int
 	audits        []core.AuditEntry
 }
 
@@ -38,6 +44,11 @@ func (f *fakeStore) CreateAlias(ctx context.Context, createdBy, destination, dom
 func (f *fakeStore) DeactivateAlias(_ context.Context, _, _ string) (core.DeactivateStatus, error) {
 	f.destroyCalls++
 	return f.destroyStatus, f.destroyErr
+}
+
+func (f *fakeStore) ListAliases(_ context.Context, owner string, limit int) ([]core.AliasInfo, int, error) {
+	f.listOwner, f.listLimit = owner, limit
+	return f.listAliases, f.listTotal, f.listErr
 }
 
 func (f *fakeStore) LogAudit(_ context.Context, e core.AuditEntry) error {
@@ -55,10 +66,12 @@ func (f *fakeStore) lastOutcome() core.Outcome {
 type fakeMailer struct {
 	sent int
 	err  error
+	last []byte
 }
 
-func (m *fakeMailer) Send(_ context.Context, _ string, _ []string, _ []byte) error {
+func (m *fakeMailer) Send(_ context.Context, _ string, _ []string, msg []byte) error {
 	m.sent++
+	m.last = msg
 	return m.err
 }
 
@@ -516,5 +529,74 @@ func TestHandleDestroyInvalidUTF8TargetIsSanitized(t *testing.T) {
 
 	if a := store.audits[len(store.audits)-1].Alias; !utf8.ValidString(a) {
 		t.Errorf("audited alias is not valid UTF-8: %q", a)
+	}
+}
+
+// --- list ---
+
+func TestHandleList(t *testing.T) {
+	created := time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC)
+	store := &fakeStore{allowed: true, listTotal: 2, listAliases: []core.AliasInfo{
+		{Alias: "jean-pomme-12@exemple.com", CreatedAt: created, Active: true},
+		{Alias: "a1b2c3d4@exemple.com", CreatedAt: created.Add(-48 * time.Hour), Active: false},
+	}}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	code := h.Handle(context.Background(), input("Jean@Exemple.com", "exemple.com", "LIST"))
+
+	if code != exitcode.OK {
+		t.Errorf("code = %d, want %d", code, exitcode.OK)
+	}
+	// Only the authenticated identity's own aliases are requested, bounded.
+	if store.listOwner != "jean@exemple.com" || store.listLimit != maxListed {
+		t.Errorf("ListAliases(%q, %d), want (%q, %d)", store.listOwner, store.listLimit, "jean@exemple.com", maxListed)
+	}
+	if store.lastOutcome() != core.OutcomeListed {
+		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeListed)
+	}
+	if mailer.sent != 1 {
+		t.Fatalf("list reply sent = %d, want 1", mailer.sent)
+	}
+	got := string(mailer.last)
+	for _, want := range []string{"To: jean@exemple.com", "Subject: Vos alias (2)",
+		"jean-pomme-12@exemple.com", "2026-12-24 09:30 UTC", "a1b2c3d4@exemple.com", "inactif"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("reply missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestHandleListStoreErrorIsTempFail(t *testing.T) {
+	store := &fakeStore{allowed: true, listErr: errors.New("db down")}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "list"))
+
+	if code != exitcode.TempFail {
+		t.Errorf("code = %d, want %d", code, exitcode.TempFail)
+	}
+	if mailer.sent != 0 {
+		t.Errorf("no mail on store error, sent = %d", mailer.sent)
+	}
+	if store.lastOutcome() != core.OutcomeError {
+		t.Errorf("outcome = %q, want %q", store.lastOutcome(), core.OutcomeError)
+	}
+}
+
+func TestHandleListNotAllowedIsSilent(t *testing.T) {
+	store := &fakeStore{allowed: false}
+	mailer := &fakeMailer{}
+	h := New(testConfig(), store, mailer)
+	h.logw = &bytes.Buffer{}
+
+	code := h.Handle(context.Background(), input("jean@exemple.com", "exemple.com", "list"))
+
+	if code != exitcode.NoPerm {
+		t.Errorf("code = %d, want %d", code, exitcode.NoPerm)
+	}
+	if mailer.sent != 0 || store.listOwner != "" {
+		t.Errorf("unauthorized sender must not list: sent = %d, listOwner = %q", mailer.sent, store.listOwner)
 	}
 }

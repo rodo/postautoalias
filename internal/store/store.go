@@ -272,6 +272,39 @@ func (s *Store) DeactivateAlias(ctx context.Context, alias, owner string) (core.
 	return core.DeactivateDone, nil
 }
 
+// ListAliases implements the 'list' command: it returns the aliases created by
+// owner, active or not, newest first, at most limit of them, together with the
+// total number of aliases owner has. The window count is computed before the
+// LIMIT, so a single indexed query (aliases_creator_time_idx) gives both.
+func (s *Store) ListAliases(ctx context.Context, owner string, limit int) ([]core.AliasInfo, int, error) {
+	const q = `SELECT alias, created_at, active, count(*) OVER ()
+	             FROM aliases
+	            WHERE created_by = $1
+	            ORDER BY created_at DESC, id DESC
+	            LIMIT $2`
+	rows, err := s.pool.Query(ctx, q, owner, limit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: list: %w", err)
+	}
+	defer rows.Close()
+
+	var (
+		list  []core.AliasInfo
+		total int
+	)
+	for rows.Next() {
+		var a core.AliasInfo
+		if err := rows.Scan(&a.Alias, &a.CreatedAt, &a.Active, &total); err != nil {
+			return nil, 0, fmt.Errorf("store: list scan: %w", err)
+		}
+		list = append(list, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("store: list: %w", err)
+	}
+	return list, total, nil
+}
+
 // usage counts creations over the sliding windows, per-sender and globally.
 // Intervals are fixed SQL literals; the only parameter is the sender address.
 func (s *Store) usage(ctx context.Context, tx pgx.Tx, user string) (ratelimit.Usage, error) {

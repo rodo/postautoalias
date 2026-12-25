@@ -62,7 +62,7 @@ func FuzzSanitize(f *testing.F) {
 	})
 }
 
-// ParseCommand is strict: help/new never carry an argument, destroy carries
+// ParseCommand is strict: help/new/list never carry an argument, destroy carries
 // exactly one whitespace-free token.
 func FuzzParseCommand(f *testing.F) {
 	for _, s := range []string{"", "new", "NEW", " new ", "new x", "destroy", "destroy a@b.c", "Destroy a@b.c extra", " new"} {
@@ -71,7 +71,7 @@ func FuzzParseCommand(f *testing.F) {
 	f.Fuzz(func(t *testing.T, subject string) {
 		c := ParseCommand(subject)
 		switch c.Kind {
-		case CmdHelp, CmdNew:
+		case CmdHelp, CmdNew, CmdList:
 			if c.Arg != "" {
 				t.Fatalf("ParseCommand(%q): unexpected arg %q for kind %v", subject, c.Arg, c.Kind)
 			}

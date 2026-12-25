@@ -3,7 +3,10 @@ package mailmsg
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/rodo/postautoalias/internal/core"
 )
 
 func TestParse(t *testing.T) {
@@ -85,6 +88,9 @@ func TestParseCommand(t *testing.T) {
 		{"DESTROY a@exemple.com", CmdDestroy, "a@exemple.com"},
 		{"destroy", CmdHelp, ""},     // missing argument -> help
 		{"destroy a b", CmdHelp, ""}, // too many tokens -> help
+		{"list", CmdList, ""},
+		{"  LIST ", CmdList, ""},
+		{"list all", CmdHelp, ""},    // too many tokens -> help
 		{"", CmdHelp, ""},            // empty -> help
 		{"   ", CmdHelp, ""},         // whitespace -> help
 		{"help", CmdHelp, ""},        // unknown -> help
@@ -103,7 +109,7 @@ func TestParseCommand(t *testing.T) {
 
 func TestBuildHelpAndError(t *testing.T) {
 	help := string(BuildHelp("bot@exemple.com", "jean@exemple.com"))
-	for _, want := range []string{"Subject: Commandes disponibles", "new", "destroy <alias>"} {
+	for _, want := range []string{"Subject: Commandes disponibles", "new", "destroy <alias>", "list"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help missing %q:\n%s", want, help)
 		}
@@ -165,5 +171,36 @@ func TestSanitize(t *testing.T) {
 	got := Sanitize(strings.Repeat("a\xff", 1000), 10)
 	if !utf8.ValidString(got) || utf8.RuneCountInString(got) != 10 {
 		t.Errorf("Sanitize = %q, want 10 valid runes", got)
+	}
+}
+
+func TestBuildList(t *testing.T) {
+	at := time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC)
+	aliases := []core.AliasInfo{
+		{Alias: "jean-pomme-12@exemple.com", CreatedAt: at, Active: true},
+		{Alias: "a1b2c3d4@exemple.com", CreatedAt: at.Add(-24 * time.Hour), Active: false},
+	}
+
+	msg := string(BuildList("bot@exemple.com", "jean@exemple.com", aliases, 2))
+	for _, want := range []string{
+		"Subject: Vos alias (2)",
+		"Vous avez 2 alias :",
+		"2026-12-24 09:30 UTC    actif     jean-pomme-12@exemple.com",
+		"2026-12-23 09:30 UTC    inactif   a1b2c3d4@exemple.com",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("list missing %q:\n%s", want, msg)
+		}
+	}
+
+	truncated := string(BuildList("bot@exemple.com", "jean@exemple.com", aliases[:1], 7))
+	if !strings.Contains(truncated, "Subject: Vos alias (7)") ||
+		!strings.Contains(truncated, "Vous avez 7 alias ; voici les 1 plus récents") {
+		t.Errorf("truncation not reported:\n%s", truncated)
+	}
+
+	empty := string(BuildList("bot@exemple.com", "jean@exemple.com", nil, 0))
+	if !strings.Contains(empty, "Subject: Vos alias (0)") || !strings.Contains(empty, "aucun alias") {
+		t.Errorf("empty list wrong:\n%s", empty)
 	}
 }

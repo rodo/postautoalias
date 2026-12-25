@@ -263,6 +263,60 @@ func TestIntegrationDeactivateAlias(t *testing.T) {
 	}
 }
 
+func TestIntegrationListAliases(t *testing.T) {
+	s, pool := newTestStore(t, nil)
+	ctx := context.Background()
+
+	owner := "jean@exemple.com"
+	if list, total, err := s.ListAliases(ctx, owner, 10); err != nil || total != 0 || len(list) != 0 {
+		t.Fatalf("empty: got (%v, %d, %v), want ([], 0, nil)", list, total, err)
+	}
+
+	// Three aliases for owner, with distinct creation dates, one inactive, and
+	// one alias belonging to someone else that must never be listed.
+	const ins = `INSERT INTO aliases (alias, destination, domain, created_by, created_at, active)
+	             VALUES ($1, $2, 'exemple.com', $2, now() - $3::interval, $4)`
+	for _, r := range []struct {
+		alias, owner, age string
+		active            bool
+	}{
+		{"vieux@exemple.com", owner, "3 days", false},
+		{"moyen@exemple.com", owner, "2 days", true},
+		{"recent@exemple.com", owner, "1 day", true},
+		{"autre@exemple.com", "pierre@exemple.com", "1 hour", true},
+	} {
+		if _, err := pool.Exec(ctx, ins, r.alias, r.owner, r.age, r.active); err != nil {
+			t.Fatalf("insert %s: %v", r.alias, err)
+		}
+	}
+
+	list, total, err := s.ListAliases(ctx, owner, 10)
+	if err != nil {
+		t.Fatalf("ListAliases: %v", err)
+	}
+	if total != 3 || len(list) != 3 {
+		t.Fatalf("got %d rows, total %d, want 3 and 3: %+v", len(list), total, list)
+	}
+	want := []string{"recent@exemple.com", "moyen@exemple.com", "vieux@exemple.com"}
+	for i, a := range list {
+		if a.Alias != want[i] {
+			t.Errorf("row %d = %q, want %q (newest first)", i, a.Alias, want[i])
+		}
+		if a.CreatedAt.IsZero() {
+			t.Errorf("row %d: zero created_at", i)
+		}
+	}
+	if list[2].Active || !list[0].Active {
+		t.Errorf("active flags wrong: %+v", list)
+	}
+
+	// The limit bounds the rows but not the reported total.
+	list, total, err = s.ListAliases(ctx, owner, 2)
+	if err != nil || total != 3 || len(list) != 2 || list[0].Alias != "recent@exemple.com" {
+		t.Errorf("limited: got (%+v, %d, %v), want 2 newest rows and total 3", list, total, err)
+	}
+}
+
 func TestIntegrationLogAudit(t *testing.T) {
 	s, pool := newTestStore(t, nil)
 	ctx := context.Background()

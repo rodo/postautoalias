@@ -26,6 +26,7 @@ The project has no CPE name in the NVD dictionary.
 |---|---|---|
 | `new` | creates a unique random alias redirected to the sender | confirmation mail with the alias |
 | `destroy <alias>` | disables one of **your** aliases (e.g. `destroy a1b2c3d4@example.com`) | confirmation mail |
+| `list` | lists **your** aliases (active and inactive), newest first | mail with each alias, its creation date and state |
 | *(other / empty)* | — | help mail listing the commands |
 
 A mail is **never** sent to an unauthenticated or unauthorized sender (silence).
